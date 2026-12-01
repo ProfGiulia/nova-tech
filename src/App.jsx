@@ -1,17 +1,38 @@
 
-import { useState, useEffect, useLayoutEffect, useId, useRef } from 'react'
+import { useState, useEffect, useLayoutEffect, useId, useRef, createContext, useContext } from 'react'
 import { createPortal } from 'react-dom'
 import './App.css'
+
+// Nuovo percorso: azzeramento una sola volta dei dati delle edizioni precedenti.
+const DATA_VERSION = 'nova-tech-v3'
+const VERSION_KEY = `${DATA_VERSION}-version`
+const storageKey = key => `${DATA_VERSION}-${key.replace(/^nova-tech-/, '')}`
+function prepareStorage() {
+  try {
+    if (localStorage.getItem(VERSION_KEY) === '1') return
+    const obsolete = []
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i)
+      if (key?.startsWith('nova-tech-') && !key.startsWith(`${DATA_VERSION}-`)) obsolete.push(key)
+    }
+    obsolete.forEach(key => localStorage.removeItem(key))
+    localStorage.setItem(VERSION_KEY, '1')
+  } catch (error) {
+    console.warn('Memoria locale non disponibile:', error)
+  }
+}
+prepareStorage()
 
 function usePersistentState(key, initialValue) {
   const [value, setValue] = useState(() => {
     try {
-      const saved = localStorage.getItem(key)
+      const saved = localStorage.getItem(storageKey(key))
       if (saved === null) return initialValue
       const parsed = JSON.parse(saved)
       if (key.startsWith('nova-tech-entry-') && Array.isArray(parsed)) {
         const renamedAccounts = {
           'Cassa': 'Denaro in cassa',
+          'Assegni bancari': 'Assegni',
           'Capitale netto': 'Patrimonio netto',
           'Trasporti su acquisti': 'Spese di trasporto',
           'Materiale di consumo c/acquisti': 'Materiali di consumo c/acquisti',
@@ -30,7 +51,7 @@ function usePersistentState(key, initialValue) {
 
   useEffect(() => {
     try {
-      localStorage.setItem(key, JSON.stringify(value))
+      localStorage.setItem(storageKey(key), JSON.stringify(value))
     } catch (error) {
       console.error('Errore nel salvataggio:', error)
     }
@@ -44,12 +65,16 @@ const missions = [
   { id: 2, title: 'I primi acquisti', subtitle: 'Merci, materiali e servizi', icon: '📦' },
   { id: 3, title: 'Gestire gli imprevisti', subtitle: 'Resi, ribassi e abbuoni', icon: '🔄' },
   { id: 4, title: 'Le spese accessorie', subtitle: 'Trasporti e clausole di consegna', icon: '🚚' },
-  { id: 5, title: 'Contabilità sotto controllo', subtitle: 'Riepilogo delle registrazioni', icon: '📊' },
+  { id: 5, title: 'Contabilità sotto controllo – Caso riepilogativo', subtitle: 'Documenti aziendali da elaborare in autonomia', icon: '📊' },
 ]
+
+const MAX_SCORE = missions.length * 100
+const HINT_COST = 10
+const percentage = score => (score / MAX_SCORE * 100).toLocaleString('it-IT', { maximumFractionDigits: 1 }) + '%'
 
 const accountOptions = [
   'Denaro in cassa',
-  'Assegni bancari',
+  'Assegni',
   'Mobili e arredi',
   'Attrezzature informatiche',
   'Patrimonio netto',
@@ -73,7 +98,7 @@ const makeRows = number =>
   }))
 
 function formatEuro(value) {
-  return Number(value || 0).toLocaleString('it-IT')
+  return Number(value || 0).toLocaleString('it-IT', { useGrouping: 'always', minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
 function DocumentCard({ date, label, title, description, rows, number }) {
@@ -239,7 +264,7 @@ function AccountPicker({ value, onChange, rowNumber, disabled = false, onAccount
       })
       return
     }
-    if (event.key === 'Enter') {
+    if (event.key === 'Enter' || event.code === 'NumpadEnter') {
       event.preventDefault()
       const exact = sortedAccounts.find(account =>
         normalizeAccount(account) === normalizeAccount(value)
@@ -372,6 +397,43 @@ function AccountPicker({ value, onChange, rowNumber, disabled = false, onAccount
   )
 }
 
+function normalizeAmountInput(text, pasted = false) {
+  let value = String(text).replace(/\s/g, '')
+  if (pasted) {
+    // Accetta anche importi copiati da un documento: 17.568,00.
+    if (/^\d{1,3}(?:\.\d{3})+(?:,\d{0,2})?$/.test(value)) value = value.replace(/\./g, '')
+  }
+  value = value.replace(',', '.')
+  return /^\d{0,12}(?:\.\d{0,2})?$/.test(value) ? value : null
+}
+
+function JournalAmount({ value, field, disabled, rowNumber, onChange, onKeyDown }) {
+  const [editing, setEditing] = useState(false)
+  const raw = String(value ?? '')
+  const shown = editing ? raw.replace('.', ',') : raw && Number.isFinite(Number(raw)) ? formatEuro(raw) : raw.replace('.', ',')
+  return <input
+    type="text" inputMode="decimal" data-journal-amount={field}
+    autoComplete="off" spellCheck={false} placeholder="0,00" value={shown}
+    disabled={disabled}
+    onFocus={() => setEditing(true)}
+    onBlur={() => {
+      setEditing(false)
+      if (raw === '.') onChange('')
+    }}
+    onChange={event => {
+      const normalized = normalizeAmountInput(event.target.value)
+      if (normalized !== null) onChange(normalized)
+    }}
+    onPaste={event => {
+      const normalized = normalizeAmountInput(event.clipboardData.getData('text'), true)
+      if (normalized !== null) { event.preventDefault(); onChange(normalized) }
+    }}
+    onKeyDown={onKeyDown}
+    aria-label={`${field === 'debit' ? 'Dare' : 'Avere'} riga ${rowNumber}`}
+    style={{width:'100%', minWidth:0, padding:'10px', border:'1px solid #d8dee8', borderRadius:'7px', fontVariantNumeric:'tabular-nums'}}
+  />
+}
+
 function JournalEditor({
   date,
   entries,
@@ -389,11 +451,11 @@ function JournalEditor({
   const continueButtonRef = useRef(null)
 
   function focusDebit(index) {
-    rowRefs.current[index]?.querySelector('input[type="number"]')?.focus()
+    rowRefs.current[index]?.querySelector('[data-journal-amount]')?.focus()
   }
 
   function handleAmountKeyDown(event, index) {
-    if (event.key !== 'Enter' || event.nativeEvent?.isComposing || locked) return
+    if ((event.key !== 'Enter' && event.code !== 'NumpadEnter') || event.nativeEvent?.isComposing || locked) return
     event.preventDefault()
     if (index + 1 < entries.length) {
       rowRefs.current[index + 1]?.querySelector('input[role="combobox"]')?.focus()
@@ -455,41 +517,12 @@ function JournalEditor({
                 onAccountEnter={() => focusDebit(index)}
               />
 
-              <input
-                type="number"
-                min="0"
-                placeholder="0"
-                value={row.debit}
-                disabled={locked}
-                onChange={e => updateRow(index, 'debit', e.target.value)}
-                onKeyDown={event => handleAmountKeyDown(event, index)}
-                aria-label={`Dare riga ${index + 1}`}
-                style={{
-                  width: '100%',
-                  minWidth: 0,
-                  padding: '10px',
-                  border: '1px solid #d8dee8',
-                  borderRadius: '7px',
-                }}
-              />
-
-              <input
-                type="number"
-                min="0"
-                placeholder="0"
-                value={row.credit}
-                disabled={locked}
-                onChange={e => updateRow(index, 'credit', e.target.value)}
-                onKeyDown={event => handleAmountKeyDown(event, index)}
-                aria-label={`Avere riga ${index + 1}`}
-                style={{
-                  width: '100%',
-                  minWidth: 0,
-                  padding: '10px',
-                  border: '1px solid #d8dee8',
-                  borderRadius: '7px',
-                }}
-              />
+              <JournalAmount value={row.debit} field="debit" rowNumber={index + 1}
+                disabled={locked} onChange={value => updateRow(index, 'debit', value)}
+                onKeyDown={event => handleAmountKeyDown(event, index)} />
+              <JournalAmount value={row.credit} field="credit" rowNumber={index + 1}
+                disabled={locked} onChange={value => updateRow(index, 'credit', value)}
+                onKeyDown={event => handleAmountKeyDown(event, index)} />
             </div>
           ))}
         </div>
@@ -517,6 +550,8 @@ function JournalEditor({
             Verifica anche che i conti e gli importi siano corretti.
           </p>
         </div>
+
+        {!success && <HintPanel />}
 
         <button
           className="primary-button"
@@ -548,26 +583,57 @@ function JournalEditor({
   )
 }
 
-function TaskCard({ title, description, hint, buttonText, onClick }) {
-  return (
-    <div className="task-card">
-      <span className="eyebrow">IL TUO INCARICO</span>
-      <h2>{title}</h2>
-      <p>{description}</p>
-      {hint && (
-        <div className="hint">
-          <strong>💡 Suggerimento</strong>
-          <p>{hint}</p>
-        </div>
-      )}
-      <button className="primary-button" onClick={onClick}>
-        {buttonText} →
-      </button>
-    </div>
-  )
+const HintContext = createContext(null)
+const baseHints = {
+  "1": [
+    "I beni e i valori conferiti si registrano in Dare. Il patrimonio netto si registra in Avere.",
+    "La Banca c/c aumenta e si registra in Dare. Gli assegni diminuiscono e si registrano in Avere."
+  ],
+  "2": [
+    "Il trasporto addebitato dal fornitore concorre alla base imponibile IVA. Il debito verso il fornitore comprende l'intero importo della fattura.",
+    "Rileva il costo del materiale di consumo e l'IVA a credito in Dare. Il debito verso il fornitore si registra in Avere.",
+    "Il debito verso il fornitore diminuisce e si registra in Dare. Il denaro in cassa diminuisce e si registra in Avere."
+  ],
+  "3": [
+    "La nota di credito riduce il debito verso il fornitore, il costo delle merci acquistate e l'IVA a credito.",
+    "Un abbuono ottenuto dal fornitore è una rettifica del costo d'acquisto. Ricorda di rettificare anche l'IVA.",
+    "Sottrai dal totale della fattura il totale di entrambe le note di credito. Il pagamento estingue il debito residuo."
+  ]
 }
 
-// Calcolatrice generica: non legge i dati delle missioni e non suggerisce soluzioni.
+function HintPanel({ hint }) {
+  const policy = useContext(HintContext)
+  const text = hint || policy?.hint
+  const [reviewHint, setReviewHint] = useState(false)
+  if (!text) return null
+  const revealed = reviewHint || Boolean(policy?.revealed)
+  function revealHint() {
+    if (revealed) return
+    if (policy?.completed || !policy) setReviewHint(true)
+    else if (window.confirm(`Consultare questo suggerimento costa ${HINT_COST} punti. Vuoi continuare? La penalità viene applicata una sola volta.`)) policy.reveal()
+  }
+  return <div className="hint">
+    <strong>💡 Suggerimento</strong>
+    {revealed ? <><p>{text}</p>{policy?.revealed && <small>Suggerimento già consultato · −{HINT_COST} punti</small>}</> : <>
+      <p style={{fontSize:13}}>{policy?.completed ? 'Puoi consultarlo gratuitamente durante il ripasso.' : `Facoltativo · ${HINT_COST} punti di penalità, una sola volta.`}</p>
+      <button type="button" onClick={revealHint} style={{padding:'9px 12px', border:'1px solid #c59a50', borderRadius:8, background:'#fff',color:'#75501d',fontWeight:700,cursor:'pointer'}}>
+        {policy?.completed ? 'MOSTRA SUGGERIMENTO' : `MOSTRA SUGGERIMENTO (−${HINT_COST} PT)`}
+      </button>
+    </>}
+    {policy && !policy.completed && <p style={{fontSize:12,marginTop:8}}>Punti ancora disponibili per la missione: {policy.remaining}/100</p>}
+  </div>
+}
+
+function TaskCard({ title, description, hint, buttonText, onClick }) {
+  return <div className="task-card">
+    <span className="eyebrow">IL TUO INCARICO</span>
+    <h2>{title}</h2><p>{description}</p>
+    <HintPanel hint={hint} />
+    <button className="primary-button" onClick={onClick}>{buttonText} →</button>
+  </div>
+}
+
+// Calcolatrice: parser aritmetico, senza eval.
 function calculateExpression(expression) {
   const source = expression.replace(/\s/g, '').replace(/,/g, '.')
     .replace(/×/g, '*').replace(/÷/g, '/').replace(/−/g, '-')
@@ -716,8 +782,11 @@ function Calculator() {
   const [open, setOpen] = useState(false)
   const [expression, setExpression] = useState('')
   const [history, setHistory] = useState('')
+  const [tape, setTape] = useState([])
   const [error, setError] = useState('')
   const [solved, setSolved] = useState(false)
+  const [accumulator, setAccumulator] = useState(0)
+  const [justAccumulated, setJustAccumulated] = useState(false)
   const [position, setPosition] = useState(null)
   const panelRef = useRef(null)
   const dragRef = useRef(null)
@@ -742,14 +811,19 @@ function Calculator() {
     setOpen(false)
   }
 
+  const displayNumber = value => Number(value).toLocaleString('it-IT', { useGrouping:'always', maximumFractionDigits: 12 })
+  function addToTape(line) { setTape(previous => [...previous.slice(-199), line]) }
+
   function solve() {
     if (!expression.trim()) return
     try {
       const result = calculateExpression(expression)
       setHistory(`${expression} =`)
+      addToTape(`${expression} = ${displayNumber(result.replace(',', '.'))}`)
       setExpression(result)
       setError('')
       setSolved(true)
+      setJustAccumulated(false)
     } catch (problem) {
       setError(problem.message)
       setSolved(false)
@@ -758,15 +832,30 @@ function Calculator() {
 
   function press(key) {
     if (key === '=') { solve(); return }
+    if (key === '+=') {
+      if (!expression.trim() || justAccumulated) return
+      try {
+        const value = Number(calculateExpression(expression).replace(',', '.'))
+        const total = Number((accumulator + value).toPrecision(14))
+        if (!Number.isFinite(total) || Math.abs(total) > 1e15) throw new Error('Risultato fuori limite')
+        setHistory(`${displayNumber(accumulator)} + (${expression})`)
+        addToTape(`+ ${displayNumber(value)} → ${displayNumber(total)}`)
+        setAccumulator(total)
+        setExpression(total.toLocaleString('it-IT', { useGrouping:false, maximumFractionDigits:12 }))
+        setError(''); setSolved(true); setJustAccumulated(true)
+      } catch (problem) { setError(problem.message) }
+      return
+    }
     setError('')
+    setJustAccumulated(false)
     if (key === 'AC') {
-      setExpression(''); setHistory(''); setSolved(false); return
+      setExpression(''); setHistory(''); setSolved(false); setAccumulator(0); return
     }
     if (key === '⌫') {
       setExpression(previous => previous.slice(0, -1))
       setSolved(false); return
     }
-    const startNew = solved && /^[0-9,(]$/.test(key)
+    const startNew = solved && /^[0-9,.(]$/.test(key)
     setExpression(previous => (startNew ? key : previous + key).slice(0, 160))
     if (startNew) setHistory('')
     setSolved(false)
@@ -823,7 +912,18 @@ function Calculator() {
           ref={panelRef}
           style={position ? { left: position.left, top: position.top, right: 'auto', bottom: 'auto' } : undefined}
           onKeyDown={event => {
-            if (event.key === 'Escape') { event.preventDefault(); closeCalculator() }
+            if (event.key === 'Escape') { event.preventDefault(); closeCalculator(); return }
+            if (event.ctrlKey || event.metaKey || event.altKey || event.nativeEvent?.isComposing) return
+            if (event.key === 'Enter' || event.code === 'NumpadEnter' || event.key === '=') {
+              event.preventDefault(); solve(); inputRef.current?.focus(); return
+            }
+            const keyboardKey = event.code === 'NumpadDecimal' && (event.key === '.' || event.key === ',') ? ',' : (({ '*':'×', '/':'÷', '-':'−', '.':',' })[event.key] || event.key)
+            const accepted = /^[0-9,()+%]$/.test(keyboardKey) || ['×','÷','−'].includes(keyboardKey)
+            if (accepted && (event.target !== inputRef.current || solved)) {
+              event.preventDefault(); press(keyboardKey); inputRef.current?.focus()
+            } else if (event.key === 'Backspace' && event.target !== inputRef.current) {
+              event.preventDefault(); press('⌫'); inputRef.current?.focus()
+            }
           }}
         >
           <div className="nova-calc-head">
@@ -844,23 +944,29 @@ function Calculator() {
                 maxLength={160} placeholder="0" value={expression}
                 onChange={event => {
                   setExpression(event.target.value)
-                  setError(''); setSolved(false)
-                }}
-                onKeyDown={event => {
-                  if (event.key === 'Enter' || event.key === '=') {
-                    event.preventDefault(); solve()
-                  }
+                  setError(''); setSolved(false); setJustAccumulated(false)
                 }}
               />
               {error && <span className="nova-calc-error" role="alert">{error}</span>}
             </div>
             <div className="nova-calc-keys">
               {keys.map(([key, label, className]) => (
-                <button key={key} type="button" className={className || ''} aria-label={label || key} onClick={() => press(key)}>{key}</button>
+                <button key={key} type="button" className={className || ''} aria-label={label || key} onClick={() => { press(key); inputRef.current?.focus() }}>{key}</button>
               ))}
-              <button type="button" className="nova-calc-equals" style={{ gridColumn: '1 / -1' }} aria-label="Calcola risultato" onClick={() => press('=')}>=</button>
+              <button type="button" className="nova-calc-op" style={{gridColumn:'span 2'}} aria-label="Aggiungi al totale accumulato" onClick={() => {press('+='); inputRef.current?.focus()}}>+=</button>
+              <button type="button" className="nova-calc-equals" style={{gridColumn:'span 2'}} aria-label="Calcola risultato" onClick={() => {press('='); inputRef.current?.focus()}}>=</button>
             </div>
-            <span className="nova-calc-note">% significa diviso per 100. Puoi usare anche la tastiera.</span>
+            <span className="nova-calc-note">% significa diviso per 100. += aggiunge il risultato al totale accumulato; AC azzera anche il totale. Puoi usare il tastierino numerico.</span>
+            <span className="nova-calc-note" style={{fontWeight:700}}>Totale accumulato: {displayNumber(accumulator)}</span>
+            <div style={{marginTop:12,padding:10,borderRadius:8,background:'#f4f0e5',color:'#17283e',font:'12px/1.5 ui-monospace, Consolas, monospace'}}>
+              <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:6,marginBottom:6}}>
+                <strong>ROTOLO OPERAZIONI</strong>
+                <button type="button" onClick={() => setTape([])} style={{padding:'5px 8px',fontSize:10}}>SVUOTA</button>
+              </div>
+              <div role="log" aria-label="Storico operazioni" style={{maxHeight:115,overflowY:'auto',overflowWrap:'anywhere'}}>
+                {tape.length ? [...tape].reverse().map((line,i)=><div key={i} style={{padding:'4px 0',borderTop:'1px dashed #c9c4b8',textAlign:'right'}}>{line}</div>) : <div>Nessuna operazione.</div>}
+              </div>
+            </div>
           </div>
         </aside>
       )}
@@ -906,9 +1012,9 @@ const advancedMissions = {
         date: '03 OTTOBRE', number: '010', label: 'OPERAZIONE BANCARIA',
         title: 'Pagamento del vettore',
         description: 'NOVA TECH dispone un bonifico a favore di Logistica Tirrena S.r.l. per saldare interamente la fattura del 2 ottobre. Non sono previste commissioni bancarie.',
-        rows: [documentRow('Beneficiario', 'Logistica Tirrena S.r.l.'), documentRow('Riferimento', 'Fattura del 02/10'), documentRow('Imponibile fattura', '€ 300,00'), documentRow('IVA', '22%'), documentRow('Pagamento', 'Bonifico bancario')],
+        rows: [documentRow('Beneficiario', 'Logistica Tirrena S.r.l.'), documentRow('Riferimento', 'Fattura del 02/10'), documentRow('Totale fattura', '€ 366,00'), documentRow('Pagamento', 'Bonifico bancario')],
         task: 'Registra il pagamento del trasporto',
-        instruction: 'Determina l’importo del bonifico e registra il saldo del debito verso il vettore.',
+        instruction: 'Registra il saldo del debito verso il vettore mediante bonifico.',
         hint: 'La fattura del trasporto è già stata rilevata: il pagamento estingue il debito, senza registrare nuovamente il costo o l’IVA.',
         expected: [debit('Debiti v/fornitori', 366), credit('Banca c/c', 366)],
         summary: '3 ottobre: saldo del debito verso il vettore mediante bonifico di € 366.',
@@ -916,8 +1022,8 @@ const advancedMissions = {
       {
         date: '04 OTTOBRE', number: '011', label: 'FATTURA DI ACQUISTO',
         title: 'Acquisto franco magazzino compratore',
-        description: 'NOVA TECH acquista da Prisma S.r.l. merci per € 4.200, oltre IVA al 22%. La consegna è franco magazzino compratore, porto franco: il trasporto è interamente a carico di Prisma S.r.l. e non viene addebitato a NOVA TECH. Il pagamento è differito.',
-        rows: [documentRow('Fornitore', 'Prisma S.r.l.'), documentRow('Merci', '€ 4.200,00'), documentRow('IVA', '22%'), documentRow('Consegna', 'FMC · porto franco'), documentRow('Pagamento', 'Differito')],
+        description: 'NOVA TECH acquista da Prisma S.r.l. merci per € 4.200, oltre IVA al 22%. La consegna è franco magazzino compratore, porto franco. Le spese di trasporto sostenute dal venditore ammontano a € 200, oltre IVA ad aliquota ordinaria, come da fattura di Logistica Tirrena S.r.l. intestata a Prisma S.r.l. Il pagamento delle merci è differito.',
+        rows: [documentRow('Fornitore', 'Prisma S.r.l.'), documentRow('Merci', '€ 4.200,00'), documentRow('IVA', '22%'), documentRow('Consegna', 'FMC · porto franco'), documentRow('Corriere', 'Logistica Tirrena S.r.l.'), documentRow('Trasporto sostenuto dal venditore', '€ 200,00 + IVA'), documentRow('Intestatario fattura del corriere', 'Prisma S.r.l.'), documentRow('Pagamento merci', 'Differito')],
         task: 'Registra il nuovo acquisto',
         instruction: 'Determina quali costi devono essere rilevati nella contabilità di NOVA TECH.',
         hint: 'Con la clausola franco magazzino compratore, il venditore sostiene il costo del trasporto. In questo caso il compratore registra solo ciò che gli è fatturato.',
@@ -927,19 +1033,19 @@ const advancedMissions = {
     ],
   },
   5: {
-    title: 'Contabilità sotto controllo',
-    description: 'Sfida finale: gestisci cinque documenti di nuove operazioni aziendali. Calcola gli importi e scegli autonomamente i conti.',
+    title: 'Contabilità sotto controllo – Caso riepilogativo',
+    description: 'Caso riepilogativo: consulta il fascicolo dei documenti aziendali, individua le operazioni, calcola gli importi e scegli autonomamente i conti da utilizzare.',
     finishTitle: 'Complimenti, contabile di NOVA TECH!',
     finishText: 'Hai completato il percorso di cinque missioni. Hai gestito costituzione, acquisti, rettifiche, spese accessorie e pagamenti.',
     operations: [
       {
         date: '07 OTTOBRE', number: '012', label: 'FATTURA DI ACQUISTO',
         title: 'Una nuova fornitura di merci',
-        description: 'NOVA TECH riceve da Orion S.r.l. una fattura per merci di € 4.800 e spese di trasporto addebitate dal fornitore di € 200. Entrambi gli importi sono soggetti a IVA al 22%. Il pagamento avverrà successivamente con bonifico.',
-        rows: [documentRow('Fornitore', 'Orion S.r.l.'), documentRow('Merci', '€ 4.800,00'), documentRow('Trasporto addebitato', '€ 200,00'), documentRow('IVA', '22%'), documentRow('Pagamento', 'Differito')],
+        description: 'Orion S.r.l. emette fattura per una nuova fornitura di merci a NOVA TECH. Consegna a carico del venditore, pagamento differito tramite bonifico bancario.',
+        rows: [documentRow('Fornitore', 'Orion S.r.l.'), documentRow('Merci', '€ 4.800,00'), documentRow('IVA', 'Aliquota ordinaria'), documentRow('Pagamento', 'Differito · bonifico')],
         task: 'Elabora il documento n. 012', instruction: 'Registra l’operazione nel libro giornale.',
-        expected: [debit('Merci c/acquisti', 4800), debit('Spese di trasporto', 200), debit('IVA ns/credito', 1100), credit('Debiti v/fornitori', 6100)],
-        summary: '7 ottobre: fattura Orion S.r.l. € 6.100.',
+        expected: [debit('Merci c/acquisti', 4800), debit('IVA ns/credito', 1056), credit('Debiti v/fornitori', 5856)],
+        summary: '7 ottobre: fattura Orion S.r.l. € 5.856.',
       },
       {
         date: '08 OTTOBRE', number: '013', label: 'FATTURA DI ACQUISTO',
@@ -952,28 +1058,28 @@ const advancedMissions = {
       },
       {
         date: '09 OTTOBRE', number: '014', label: 'NOTA DI CREDITO RICEVUTA',
-        title: 'Merce non conforme',
-        description: 'NOVA TECH restituisce a Orion S.r.l. merci acquistate il 7 ottobre per € 600. Il fornitore emette una nota di credito con IVA al 22%. Le spese di trasporto della fattura originaria non sono rimborsate. La fattura è ancora da saldare.',
-        rows: [documentRow('Fornitore', 'Orion S.r.l.'), documentRow('Riferimento', 'Fattura del 07/10'), documentRow('Merci restituite', '€ 600,00'), documentRow('IVA', '22%')],
+        title: 'Nota di variazione per difetti lievi',
+        description: 'Orion S.r.l. riconosce a NOVA TECH una riduzione del prezzo di € 150, oltre IVA ad aliquota ordinaria, per difetti lievi delle merci consegnate il 7 ottobre. Le merci rimangono in azienda; la fattura originaria non è stata saldata.',
+        rows: [documentRow('Emittente', 'Orion S.r.l.'), documentRow('Riferimento', 'Fattura del 07/10'), documentRow('Riduzione del prezzo', '€ 150,00'), documentRow('IVA', 'Aliquota ordinaria')],
         task: 'Elabora il documento n. 014', instruction: 'Registra l’operazione nel libro giornale.',
-        expected: [debit('Debiti v/fornitori', 732), credit('Resi su acquisti', 600), credit('IVA ns/credito', 132)],
-        summary: '9 ottobre: nota di credito Orion S.r.l. € 732.',
+        expected: [debit('Debiti v/fornitori', 183), credit('Ribassi e abbuoni attivi', 150), credit('IVA ns/credito', 33)],
+        summary: '9 ottobre: nota di credito Orion S.r.l. € 183.',
       },
       {
         date: '11 OTTOBRE', number: '015', label: 'OPERAZIONE BANCARIA',
         title: 'Bonifico a Orion S.r.l.',
         description: 'NOVA TECH salda con bonifico il debito residuo relativo alla fattura del 7 ottobre, tenendo conto della nota di credito del 9 ottobre. Nessuna commissione bancaria.',
-        rows: [documentRow('Beneficiario', 'Orion S.r.l.'), documentRow('Fattura del 07/10', 'Merci € 4.800 + trasporto € 200 + IVA 22%'), documentRow('Nota di credito del 09/10', '€ 600 + IVA 22%'), documentRow('Pagamento', 'Bonifico bancario')],
-        task: 'Elabora il documento n. 015', instruction: 'Calcola l’importo e registra l’operazione nel libro giornale.',
-        expected: [debit('Debiti v/fornitori', 5368), credit('Banca c/c', 5368)],
-        summary: '11 ottobre: saldo del debito residuo verso Orion S.r.l. € 5.368.',
+        rows: [documentRow('Beneficiario', 'Orion S.r.l.'), documentRow('Documenti di riferimento', '012 e 014'), documentRow('Pagamento', 'Bonifico bancario')],
+        task: 'Elabora il documento n. 015', instruction: 'Consulta il fascicolo e registra l’operazione nel libro giornale.',
+        expected: [debit('Debiti v/fornitori', 5673), credit('Banca c/c', 5673)],
+        summary: '11 ottobre: saldo del debito residuo verso Orion S.r.l. € 5.673.',
       },
       {
         date: '12 OTTOBRE', number: '016', label: 'QUIETANZA DI PAGAMENTO',
         title: 'Saldo in contanti',
         description: 'NOVA TECH paga in contanti la fattura di UfficioPiù S.r.l. dell’8 ottobre per materiali di consumo.',
-        rows: [documentRow('Beneficiario', 'UfficioPiù S.r.l.'), documentRow('Riferimento', 'Fattura del 08/10'), documentRow('Imponibile fattura', '€ 350,00'), documentRow('IVA', '22%'), documentRow('Pagamento', 'Contanti')],
-        task: 'Elabora il documento n. 016', instruction: 'Calcola l’importo e registra l’operazione nel libro giornale.',
+        rows: [documentRow('Beneficiario', 'UfficioPiù S.r.l.'), documentRow('Riferimento', 'Fattura del 08/10'), documentRow('Totale fattura', '€ 427,00'), documentRow('Pagamento', 'Contanti')],
+        task: 'Elabora il documento n. 016', instruction: 'Registra l’operazione nel libro giornale.',
         expected: [debit('Debiti v/fornitori', 427), credit('Denaro in cassa', 427)],
         summary: '12 ottobre: pagamento in contanti di € 427.',
       },
@@ -994,17 +1100,26 @@ function advancedEntryIsCorrect(entries, expected) {
 function initialAdvancedRecords(id) {
   return advancedMissions[id].operations.map(operation => ({
     entries: makeRows(id === 5 ? 5 : operation.expected.length),
-    feedback: '', success: false,
+    feedback: '', success: false, attempts: 0,
   }))
 }
 
-function AdvancedMission({ id, step, setStep, onExit, onComplete, records, setRecords, finalDocuments }) {
+function AdvancedMission({ id, step, setStep, onExit, onComplete, records, setRecords, finalDocuments, score, transportDecisionDone, setTransportDecisionDone, onTransportWrongChoice, onTransportCheck }) {
+  const [transportChoice, setTransportChoice] = useState('')
+  const [transportDraft, setTransportDraft] = usePersistentState('nova-tech-transport-draft', makeRows(3))
+  const [transportFeedback, setTransportFeedback] = useState('')
   const mission = advancedMissions[id]
   const operations = mission.operations
   const total = operations.length
   const completedOperations = records.filter(record => record.success).length
   const index = Math.floor(step / 2)
-  const finished = step >= total * 2 && completedOperations === total
+  const finished = completedOperations === total && (id === 4 ? transportDecisionDone && step >= total * 2 + 2 : step >= total * 2)
+  const decidingTransport = id === 4 && completedOperations === total && !finished && step >= total * 2
+  const transportDocument = decidingTransport && (
+    <DocumentCard date="04 OTTOBRE" label="FATTURA DEL CORRIERE · ALLEGATO" title="Trasporto delle merci" number="011 · ALLEGATO"
+      description="Logistica Tirrena S.r.l. ha emesso una fattura intestata al venditore Prisma S.r.l. per il trasporto relativo alla consegna del 4 ottobre."
+      rows={[documentRow('Corriere','Logistica Tirrena S.r.l.'), documentRow('Intestatario','Prisma S.r.l.'), documentRow('Spese di trasporto','€ 200,00'), documentRow('IVA','Aliquota ordinaria')]} />
+  )
   const safeIndex = index < total ? index : records.findIndex(record => !record.success)
   const operation = operations[safeIndex]
   const record = records[safeIndex]
@@ -1020,11 +1135,12 @@ function AdvancedMission({ id, step, setStep, onExit, onComplete, records, setRe
     const valid = advancedEntryIsCorrect(record.entries, operation.expected)
     setRecords(previous => previous.map((item, i) => i === safeIndex ? {
       ...item,
+      attempts: (item.attempts || 0) + 1,
       success: valid,
       feedback: valid ? 'Registrazione corretta! Puoi continuare.' :
         'La registrazione non è ancora corretta. Controlla i conti, gli importi e la collocazione in Dare e Avere.',
     } : item))
-    if (valid && records.every((item, i) => i === safeIndex || item.success)) onComplete()
+    if (id !== 4 && valid && records.every((item, i) => i === safeIndex || item.success)) onComplete()
   }
 
   function advance() {
@@ -1032,8 +1148,11 @@ function AdvancedMission({ id, step, setStep, onExit, onComplete, records, setRe
     if (safeIndex === total - 1) {
       const firstIncomplete = records.findIndex(item => !item.success)
       if (firstIncomplete === -1) {
-        onComplete()
-        setStep(total * 2)
+        if (id === 4 && !transportDecisionDone) {
+          setTransportChoice(''); setTransportFeedback(''); setStep(total * 2)
+        } else {
+          onComplete(); setStep(id === 4 ? total * 2 + 2 : total * 2)
+        }
       } else setStep(firstIncomplete * 2)
     } else setStep((safeIndex + 1) * 2)
   }
@@ -1054,7 +1173,45 @@ function AdvancedMission({ id, step, setStep, onExit, onComplete, records, setRe
           REGISTRAZIONI COMPLETATE · {completedOperations} / {total}
         </p>
       </div>
-      {finished ? (
+      {id === 5 && !finished && <details style={{margin:'20px 0',padding:16,border:'1px solid #d6e0e9',borderRadius:10,background:'#fff',color:'#17283e'}}>
+        <summary style={{cursor:'pointer',fontWeight:700}}>FASCICOLO DOCUMENTI AZIENDALI · {operations.length} documenti</summary>
+        <p style={{fontSize:13,margin:'12px 0'}}>Consulta i documenti del caso riepilogativo quando necessario. Non sono indicate le soluzioni contabili.</p>
+        <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,300px),1fr))',gap:14}}>
+          {operations.map(item=><DocumentCard key={item.number} date={item.date} label={item.label} title={item.title} description={item.description} rows={item.rows} number={item.number} />)}
+        </div>
+      </details>}
+      {decidingTransport ? (
+        step === total * 2 + 1 ? (
+          <>
+            <JournalEditor date="04 OTTOBRE · FATTURA DEL CORRIERE" document={transportDocument}
+              entries={transportDraft} setEntries={setTransportDraft} success={false} feedback={transportFeedback}
+              onCheck={() => { onTransportCheck(); setTransportFeedback('La fattura del corriere è intestata a Prisma S.r.l., che sostiene il costo del trasporto. NOVA TECH non deve registrarla. Torna alla domanda e modifica la risposta.') }}
+              onContinue={() => {}} />
+            <button type="button" className="back-button" onClick={() => {setTransportChoice('');setTransportDraft(makeRows(3));setTransportFeedback('');setStep(total * 2)}} style={{marginTop:16}}>← TORNA ALLA DOMANDA</button>
+          </>
+        ) : (
+          <section className="mission-content">
+            {transportDocument}
+            <div className="task-card">
+              <span className="eyebrow">DECIDI COME PROCEDERE</span>
+              <h2>Devo registrarla?</h2>
+              <p>La fattura del corriere deve essere registrata nel libro giornale di NOVA TECH?</p>
+              <fieldset style={{border:0,padding:0,margin:'12px 0'}}>
+                <legend style={{fontSize:13,marginBottom:8}}>Seleziona una risposta</legend>
+                {[['yes','Sì, devo registrarla'],['no','No, non devo registrarla']].map(([value,label]) => (
+                  <label key={value} style={{display:'flex',alignItems:'center',gap:10,padding:'10px 0',cursor:'pointer'}}>
+                    <input type="radio" name="transport-decision" value={value} checked={transportChoice===value} onChange={()=>setTransportChoice(value)} style={{width:18,height:18,margin:0,flexShrink:0}} /> {label}
+                  </label>
+                ))}
+              </fieldset>
+              <button type="button" className="primary-button" disabled={!transportChoice} onClick={() => {
+                if (transportChoice === 'yes') {onTransportWrongChoice();setTransportDraft(makeRows(3));setTransportFeedback('');setStep(total * 2 + 1)}
+                else if (transportChoice === 'no') {setTransportDecisionDone(true);setTransportDraft(makeRows(3));onComplete();setStep(total * 2 + 2)}
+              }}>CONFERMA E CONTINUA →</button>
+            </div>
+          </section>
+        )
+      ) : finished ? (
         <>
         <section className="entry-card">
           <span className="eyebrow">{id === 5 ? 'PERCORSO COMPLETATO' : 'MISSIONE COMPLETATA'}</span>
@@ -1064,7 +1221,8 @@ function AdvancedMission({ id, step, setStep, onExit, onComplete, records, setRe
             <strong>Riepilogo delle registrazioni</strong>
             {operations.map(item => <p key={item.number}>{item.summary}</p>)}
           </div>
-          {id === 5 && <p><strong>5 / 5 missioni completate · 500 punti</strong></p>}
+          {id === 4 && transportDecisionDone && <p>Hai riconosciuto che la fattura del corriere intestata al venditore non va registrata da NOVA TECH.</p>}
+          {id === 5 && <p><strong>{missions.length} / {missions.length} missioni completate · {score}/{MAX_SCORE} punti</strong></p>}
           <button className="primary-button" onClick={onExit}>TORNA ALLE MISSIONI →</button>
         </section>
         {id === 5 && finalDocuments}
@@ -1089,14 +1247,14 @@ function AdvancedMission({ id, step, setStep, onExit, onComplete, records, setRe
 const baseExpected = {
   '15': [
         { account: 'Denaro in cassa', debit: 25000, credit: 0 },
-        { account: 'Assegni bancari', debit: 45000, credit: 0 },
+        { account: 'Assegni', debit: 45000, credit: 0 },
         { account: 'Mobili e arredi', debit: 12000, credit: 0 },
         { account: 'Attrezzature informatiche', debit: 8000, credit: 0 },
         { account: 'Patrimonio netto', debit: 0, credit: 90000 },
       ],
   '16': [
         { account: 'Banca c/c', debit: 45000, credit: 0 },
-        { account: 'Assegni bancari', debit: 0, credit: 45000 },
+        { account: 'Assegni', debit: 0, credit: 45000 },
       ],
   '20': [
         { account: 'Merci c/acquisti', debit: 14000, credit: 0 },
@@ -1136,7 +1294,7 @@ const PDF_ACCENT = '#23639a'
 const PDF_GOLD = '#c59a50'
 const PDF_LIGHT = '#eef4f9'
 const PDF_LINE = '#d6e0e9'
-const pdfEuro = n => Number(n || 0).toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const pdfEuro = n => Number(n || 0).toLocaleString('it-IT', { useGrouping: 'always', minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const pdfDate = () => new Date().toLocaleDateString('it-IT', { timeZone: 'Europe/Rome', day: 'numeric', month: 'long', year: 'numeric' })
 const fullName = student => `${student.name} ${student.surname}`.trim()
 const fileNamePart = student => (fullName(student) + '_' + student.className)
@@ -1250,7 +1408,7 @@ function downloadLocalPdf(pages, filename) {
   window.setTimeout(() => URL.revokeObjectURL(url), 60000)
 }
 
-function certificatePages(student, verifiedCount) {
+function certificatePages(student, verifiedCount, score) {
   const page = pdfPage(841.89, 595.28)
   const { ctx, width: w, height: h } = page
   const navy = '#102941', navyDeep = '#0b2035', gold = '#b58a3d', goldLight = '#e7ca83', cream = '#fffdf8'
@@ -1350,9 +1508,9 @@ function certificatePages(student, verifiedCount) {
     }
     ctx.restore();text(value,x+panelW*.64,panelY+60,{size:35,weight:700,italic:true,maxWidth:panelW-90})
   }
-  metric(153,'MISSIONI COMPLETATE','5 / 5','target');metric(w-153-panelW,'PUNTEGGIO FINALE','500 pt','trophy')
+  metric(153,'MISSIONI COMPLETATE',`${missions.length} / ${missions.length}`,'target');metric(w-153-panelW,'PUNTEGGIO FINALE',`${score}/${MAX_SCORE}`,'trophy')
   line(w/2,355,w/2,426,gold,.8)
-  text(`${verifiedCount} / 17 registrazioni coerenti con la correzione automatica`,w/2,454,{size:11,color:'#526579'})
+  text(`Percentuale: ${percentage(score)} · ${verifiedCount} registrazioni verificate`,w/2,454,{size:12,weight:700,color:'#526579'})
   line(106,478,283,478,gold,.75);line(w-283,478,w-106,478,gold,.75)
   text(`Data di emissione: ${pdfDate()}`,w/2,482,{size:13,italic:true,maxWidth:w-570})
   // Nessuna firma, nessun nome o riferimento al docente.
@@ -1362,7 +1520,7 @@ function certificatePages(student, verifiedCount) {
   return [page]
 }
 
-function reportPages(student, groups) {
+function reportPages(student, groups, score) {
   const pages = []
   const w = 595.28, h = 841.89, left = 35, right = w-35, width = right-left
   let page, ctx, y
@@ -1375,7 +1533,7 @@ function reportPages(student, groups) {
     pdfText(ctx, 'NOVA TECH', left, 30, { size: 20, weight: 700, color: '#ffffff' })
     pdfText(ctx, 'REPORT DEL LIBRO GIORNALE', left, 52, { size: 11, weight: 700, color: '#d6e0eb' })
     pdfText(ctx, pdfDate(), right, 30, { size: 10, color: '#d6e0eb', align: 'right' })
-    pdfText(ctx, '5 missioni • 500 punti', right, 52, { size: 11, color: '#ffffff', align: 'right' })
+    pdfText(ctx, `${groups.length} missioni · ${score}/${MAX_SCORE} pt · ${percentage(score)}`, right, 52, { size: 10, color: '#ffffff', align: 'right' })
     const idText = `${fullName(student)}  |  Classe ${student.className}`
     const identity = pdfWrap(ctx, idText, width, 11, 700)
     let top = 96
@@ -1387,7 +1545,18 @@ function reportPages(student, groups) {
     pdfRect(ctx, left, y, width, 32, PDF_LIGHT)
     const heading = `MISSIONE 0${group.id}  |  ${group.title}${continued ? ' (continua)' : ''}`
     pdfText(ctx, heading, left+10, y+21, { size: pdfFit(ctx, heading, width-20, 13, 700), weight: 700, color: PDF_ACCENT })
-    y += 47
+    y += 42
+    if (!continued) {
+      const stats = `Punti: ${group.score}/100   ·   Tentativi: ${group.attempts}   ·   Suggerimenti: ${group.hints}   ·   Penalità: ${group.penalty} pt`
+      pdfText(ctx, stats, left+2, y, {size:9.5,weight:700,color:PDF_MUTED})
+      y += 16
+      if (group.decision) {
+        const decisionLines = pdfWrap(ctx, `Fattura corriere: ${group.decision.wrongChoices} risposte Sì, ${group.decision.journalChecks} tentativi di scrittura; esito finale: non da registrare.`, width-4, 8.5)
+        for (const line of decisionLines) { pdfText(ctx,line,left+2,y,{size:8.5,color:PDF_MUTED}); y+=11 }
+        y += 4
+      }
+    }
+    y += 5
   }
   function operationLayout(operation) {
     const rows = operation.entries.filter(row=>row.account || row.debit || row.credit)
@@ -1405,7 +1574,7 @@ function reportPages(student, groups) {
     const { rows, titleLines, descLines, accountWidth, rowData, rowHeights, opHeight } = operationLayout(operation)
     if (y + opHeight > h-47) { startPage(); groupHeading(group,true) }
     for (const line of titleLines) { pdfText(ctx,line,left,y,{size:12,weight:700}); y+=15 }
-    pdfText(ctx, `Documento ${operation.number} · ${operation.verified ? 'Registrazione verificata' : 'Da ricontrollare: dati salvati non coerenti o non verificati'}`, left,y,{size:9,weight:600,color:operation.verified ? '#236749' : '#9a4c26'})
+    pdfText(ctx, `Documento ${operation.number} · ${operation.verified ? 'Registrazione verificata' : 'Da ricontrollare'} · Tentativi: ${operation.attempts || 0}`, left,y,{size:9,weight:600,color:operation.verified ? '#236749' : '#9a4c26'})
     y+=14
     for(const line of descLines){ pdfText(ctx,line,left,y,{size:10,color:PDF_MUTED}); y+=12 }
     y+=3
@@ -1430,9 +1599,14 @@ function reportPages(student, groups) {
     y+=39
   }
   startPage()
+  const totalHints = groups.reduce((sum,group)=>sum+group.hints,0)
+  const totalAttempts = groups.reduce((sum,group)=>sum+group.attempts,0)
+  const totalPenalty = groups.reduce((sum,group)=>sum+group.penalty,0)
+  pdfText(ctx, `Tentativi scritture: ${totalAttempts}  ·  Suggerimenti: ${totalHints}  ·  Penalità: ${totalPenalty} punti`, left, y, {size:10,weight:700})
+  y+=22
   groups.forEach(group=>{
     const first = group.operations[0]
-    if (first && y+47+operationLayout(first).opHeight > h-47) startPage()
+    if (first && y+63+(group.decision ? 30 : 0)+operationLayout(first).opHeight > h-47) startPage()
     groupHeading(group)
     group.operations.forEach(op=>drawOperation(op,group))
   })
@@ -1444,12 +1618,13 @@ function reportPages(student, groups) {
   return pages
 }
 
-function FinalDocuments({ student, groups, onReset }) {
+function FinalDocuments({ student, groups, onReset, score, penalty }) {
   const [notice, setNotice] = useState('')
   const verified = groups.reduce((sum,group)=>sum+group.operations.filter(op=>op.verified).length,0)
+  const total = groups.reduce((sum,group)=>sum+group.operations.length,0)
   function download(kind) {
     try {
-      const pages = kind === 'attestato' ? certificatePages(student,verified) : reportPages(student,groups)
+      const pages = kind === 'attestato' ? certificatePages(student,verified,score) : reportPages(student,groups,score)
       downloadLocalPdf(pages, `NovaTech_${kind}_${fileNamePart(student)}.pdf`)
       setNotice('Download avviato. Controlla che il PDF sia presente nella cartella Download prima di cancellare la sessione.')
     } catch (error) {
@@ -1459,10 +1634,11 @@ function FinalDocuments({ student, groups, onReset }) {
   }
   return (
     <section className="entry-card" style={{ marginTop: 24, borderTop: '4px solid #c59a50' }}>
-      <span className="eyebrow">PERCORSO COMPLETATO · 5 / 5</span>
+      <span className="eyebrow">PERCORSO COMPLETATO · {missions.length} / {missions.length}</span>
       <h2>Il tuo dossier finale</h2>
-      <p>Scarica l’attestato e il report delle tue 17 registrazioni contabili, da conservare o consegnare alla docente.</p>
-      {verified !== 17 && <p role="alert" style={{color:'#a34b21'}}>Alcune scritture salvate non coincidono con l’esito di verifica. Il report riporta i dati effettivi e le contrassegna come da ricontrollare.</p>}
+      <p>Scarica l’attestato e il report delle tue {total} registrazioni contabili, da conservare o consegnare alla docente.</p>
+      <p><strong>Punteggio finale: {score} / {MAX_SCORE} · {percentage(score)}</strong>{penalty > 0 && ` · ${penalty} punti di penalità per i suggerimenti consultati`}</p>
+      {verified !== total && <p role="alert" style={{color:'#a34b21'}}>Alcune scritture salvate non coincidono con l’esito di verifica. Il report riporta i dati effettivi e le contrassegna come da ricontrollare.</p>}
       <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,240px),1fr))',gap:12,marginTop:16}}>
         <button type="button" className="primary-button" onClick={()=>download('attestato')} style={{margin:0}}>SCARICA ATTESTATO PDF ↓</button>
         <button type="button" className="primary-button" onClick={()=>download('report')} style={{margin:0}}>SCARICA REPORT PDF ↓</button>
@@ -1485,6 +1661,11 @@ function App() {
   })
 
   const [started, setStarted] = usePersistentState('nova-tech-started', false)
+  const [hintsUsed, setHintsUsed] = usePersistentState('nova-tech-hints-used', [])
+  const [attempts, setAttempts] = usePersistentState('nova-tech-attempts', {})
+  const [transportWrongChoices, setTransportWrongChoices] = usePersistentState('nova-tech-transport-wrong-choices', 0)
+  const [transportChecks, setTransportChecks] = usePersistentState('nova-tech-transport-checks', 0)
+  const [transportDecisionDone, setTransportDecisionDone] = usePersistentState('nova-tech-transport-decision-done', false)
   const [activeMission, setActiveMission] = usePersistentState('nova-tech-active-mission', 0)
 
   // Nuova versione dello stato: riparte dall'inizio della missione aggiornata.
@@ -1557,7 +1738,7 @@ function App() {
 
   useEffect(() => {
     function handleSessionRemoved(event) {
-      if (event.storageArea === localStorage && event.key === 'nova-tech-started' && event.newValue === null) {
+      if (event.storageArea === localStorage && event.key === storageKey('nova-tech-started') && event.newValue === null) {
         window.location.reload()
       }
     }
@@ -1565,7 +1746,8 @@ function App() {
     return () => window.removeEventListener('storage', handleSessionRemoved)
   }, [])
 
-  function checkEntry(entries, expected, setFeedback, setSuccess, message) {
+  function checkEntry(key, entries, expected, setFeedback, setSuccess, message) {
+    setAttempts(previous => ({...previous, [key]: (previous[key] || 0) + 1}))
     const filled = entries.filter(row =>
       row.account || row.debit || row.credit
     )
@@ -1593,7 +1775,7 @@ function App() {
 
   function checkEntry15() {
     checkEntry(
-      entry15,
+      '15', entry15,
       baseExpected['15'],
       setFeedback15,
       setSuccess15,
@@ -1603,7 +1785,7 @@ function App() {
 
   function checkEntry16() {
     checkEntry(
-      entry16,
+      '16', entry16,
       baseExpected['16'],
       setFeedback16,
       setSuccess16,
@@ -1628,7 +1810,7 @@ function App() {
 
   function checkEntry20() {
     checkEntry(
-      entry20,
+      '20', entry20,
       baseExpected['20'],
       setFeedback20,
       setSuccess20,
@@ -1638,7 +1820,7 @@ function App() {
 
   function checkEntry22Invoice() {
     checkEntry(
-      entry22Invoice,
+      '22Invoice', entry22Invoice,
       baseExpected['22Invoice'],
       setFeedback22Invoice,
       setSuccess22Invoice,
@@ -1648,7 +1830,7 @@ function App() {
 
   function checkEntry22Payment() {
     checkEntry(
-      entry22Payment,
+      '22Payment', entry22Payment,
       baseExpected['22Payment'],
       setFeedback22Payment,
       setSuccess22Payment,
@@ -1673,7 +1855,7 @@ function App() {
 
   function checkEntry24() {
     checkEntry(
-      entry24,
+      '24', entry24,
       baseExpected['24'],
       setFeedback24,
       setSuccess24,
@@ -1683,7 +1865,7 @@ function App() {
 
   function checkEntry25() {
     checkEntry(
-      entry25,
+      '25', entry25,
       baseExpected['25'],
       setFeedback25,
       setSuccess25,
@@ -1693,7 +1875,7 @@ function App() {
 
   function checkEntry28() {
     const valid = checkEntry(
-      entry28,
+      '28', entry28,
       baseExpected['28'],
       setFeedback28,
       setSuccess28,
@@ -1704,6 +1886,26 @@ function App() {
 
   const completedCount = Number(completed) + Number(mission2Completed) + Number(mission3Completed)
     + Number(mission4Completed) + Number(mission5Completed)
+  const completedMissions = [false,completed,mission2Completed,mission3Completed,mission4Completed,mission5Completed]
+  const missionPenalty = id => Math.min(100, hintsUsed.filter(key => key.startsWith(`${id}:`)).length * HINT_COST)
+  const missionScore = id => completedMissions[id] ? 100 - missionPenalty(id) : 0
+  const score = missions.reduce((total,mission)=>total+missionScore(mission.id),0)
+  const hintIndex = Math.floor(step / 2)
+  const hintKey = `${activeMission}:${hintIndex}`
+  const hintPolicy = {
+    hint: baseHints[activeMission]?.[hintIndex] ?? advancedMissions[activeMission]?.operations[hintIndex]?.hint,
+    revealed: hintsUsed.includes(hintKey),
+    completed: Boolean(completedMissions[activeMission]),
+    remaining: 100 - missionPenalty(activeMission),
+    reveal: () => setHintsUsed(previous => previous.includes(hintKey) ? previous : [...previous,hintKey]),
+  }
+
+  function resumeMission(id, isCompleted) {
+    if (isCompleted) return 0
+    const successes = id === 1 ? [success15,success16] : id === 2 ? [success20,success22Invoice,success22Payment] : id === 3 ? [success24,success25,success28] : (id === 4 ? records4 : records5).map(record=>record.success)
+    const index = successes.findIndex(value=>!value)
+    return (index < 0 ? successes.length : index) * 2
+  }
 
   const document15 = (
     <DocumentCard
@@ -1714,7 +1916,7 @@ function App() {
       number="001"
       rows={[
         { label: 'Denaro in cassa', value: '€ 25.000,00' },
-        { label: 'Assegni bancari', value: '€ 45.000,00' },
+        { label: 'Assegni', value: '€ 45.000,00' },
         { label: 'Mobili e arredi', value: '€ 12.000,00' },
         { label: 'Attrezzature informatiche', value: '€ 8.000,00' },
         { label: 'Totale conferimenti', value: '€ 90.000,00', total: true },
@@ -1727,7 +1929,7 @@ function App() {
       date="16 SETTEMBRE"
       label="OPERAZIONE BANCARIA"
       title="Versamento degli assegni"
-      description="Il giorno successivo alla costituzione, Andrea Moretti versa gli assegni bancari ricevuti sul conto corrente bancario dell'azienda."
+      description="Il giorno successivo alla costituzione, Andrea Moretti versa gli assegni ricevuti sul conto corrente bancario dell'azienda."
       number="002"
       rows={[
         { label: 'Operazione', value: 'Versamento in banca' },
@@ -1742,14 +1944,14 @@ function App() {
       date="20 SETTEMBRE"
       label="FATTURA DI ACQUISTO"
       title="Acquisto di merci"
-      description="NOVA TECH acquista merci per la rivendita per € 14.000. Il fornitore addebita in fattura anche € 400 per il trasporto. Entrambi gli importi sono soggetti a IVA al 22%. Il pagamento avverrà tramite bonifico bancario."
+      description="NOVA TECH acquista merci per la rivendita. Il fornitore addebita in fattura anche il trasporto. Entrambi gli importi sono soggetti ad aliquota IVA ordinaria. Il pagamento dovrà essere effettuato entro fine mese mediante bonifico bancario."
       number="003"
       rows={[
         { label: 'Merci', value: '€ 14.000,00' },
         { label: 'Trasporto', value: '€ 400,00' },
-        { label: 'Imponibile', value: '€ 14.400,00' },
-        { label: 'IVA 22%', value: '€ 3.168,00' },
-        { label: 'Totale fattura', value: '€ 17.568,00', total: true },
+        { label: 'Aliquota IVA', value: 'Ordinaria' },
+        { label: 'Scadenza pagamento', value: '30 settembre' },
+        { label: 'Modalità di pagamento', value: 'Bonifico bancario' },
       ]}
     />
   )
@@ -1779,8 +1981,7 @@ function App() {
       rows={[
         { label: 'Riferimento', value: 'Fattura del 20/09' },
         { label: 'Merci restituite', value: '€ 2.000,00' },
-        { label: 'IVA 22%', value: '€ 440,00' },
-        { label: 'Totale nota di credito', value: '€ 2.440,00', total: true },
+        { label: 'Aliquota IVA', value: '22%' },
       ]}
     />
   )
@@ -1795,8 +1996,7 @@ function App() {
       rows={[
         { label: 'Riferimento', value: 'Fattura del 20/09' },
         { label: 'Abbuono concesso', value: '€ 300,00' },
-        { label: 'IVA 22%', value: '€ 66,00' },
-        { label: 'Totale nota di credito', value: '€ 366,00', total: true },
+        { label: 'Aliquota IVA', value: '22%' },
       ]}
     />
   )
@@ -1824,7 +2024,7 @@ function App() {
     const actual = Array.isArray(entries) ? entries : []
     return {
       date: details.date, number: details.number, title: details.title,
-      description: details.description, ...overrides, entries: actual,
+      description: details.description, ...overrides, entries: actual, attempts: attempts[key] || 0,
       verified: Boolean(success && advancedEntryIsCorrect(actual, baseExpected[key])),
     }
   }
@@ -1834,7 +2034,7 @@ function App() {
       const record = records[index]
       const entries = Array.isArray(record?.entries) ? record.entries : []
       return { date: operation.date, number: operation.number, title: operation.title,
-        description: operation.description, entries,
+        description: operation.description + (id === 4 && operation.number === '011' && transportDecisionDone ? ' Decisione dello studente: nessuna registrazione della fattura del corriere intestata al venditore.' : ''), entries, attempts: record?.attempts || 0,
         verified: Boolean(record?.success && advancedEntryIsCorrect(entries, operation.expected)) }
     })
   }
@@ -1856,7 +2056,13 @@ function App() {
     ] },
     { ...missions[3], operations: advancedReport(4, records4) },
     { ...missions[4], operations: advancedReport(5, records5) },
-  ] : []
+  ].map(group => ({...group,
+    score: missionScore(group.id),
+    hints: hintsUsed.filter(key => key.startsWith(`${group.id}:`)).length,
+    penalty: missionPenalty(group.id),
+    attempts: group.operations.reduce((total,operation)=>total+(operation.attempts || 0),0),
+    decision: group.id === 4 ? { wrongChoices: transportWrongChoices, journalChecks: transportChecks } : null,
+  })) : []
 
   function endSession() {
     if (!allCompleted) return
@@ -1876,9 +2082,10 @@ function App() {
     }
   }
 
-  const finalDocuments = allCompleted ? <FinalDocuments student={student} groups={reportGroups} onReset={endSession} /> : null
+  const finalDocuments = allCompleted ? <FinalDocuments student={student} groups={reportGroups} onReset={endSession} score={score} penalty={missions.reduce((sum,mission)=>sum+missionPenalty(mission.id),0)} /> : null
 
   return (
+    <HintContext.Provider value={hintPolicy}>
     <div className="app">
       <header className="topbar">
         <div className="brand">
@@ -1903,6 +2110,7 @@ function App() {
 
             <div className="login-card">
               <h2>Identificati per iniziare</h2>
+              <p style={{fontSize:12}}>Nuovo percorso: i progressi delle edizioni precedenti sono stati azzerati.</p>
               <label>Nome</label>
               <input
                 value={student.name}
@@ -1968,8 +2176,8 @@ function App() {
           </section>
 
           <section className="stats">
-            <div><span>MISSIONI COMPLETATE</span><strong>{completedCount} / 5</strong></div>
-            <div><span>PUNTEGGIO</span><strong>{completedCount * 100} pt</strong></div>
+            <div><span>MISSIONI COMPLETATE</span><strong>{completedCount} / {missions.length}</strong></div>
+            <div><span>PUNTEGGIO</span><strong>{score} / {MAX_SCORE} pt</strong>{hintsUsed.length > 0 && <small>{hintsUsed.length} suggerimenti consultati · −{hintsUsed.length * HINT_COST} pt</small>}</div>
             <div>
               <span>STATO</span>
               <strong className="active">
@@ -2019,12 +2227,12 @@ function App() {
                     <p>{mission.subtitle}</p>
                     <div className="mission-bottom">
                       <span>
-                        {isCompleted ? 'Completata' : isAvailable ? 'Disponibile' : 'Bloccata'}
+                        {isCompleted ? `Completata · ${missionScore(mission.id)}/100 pt` : isAvailable ? 'Disponibile' : 'Bloccata'}
                       </span>
                       {isAvailable
                         ? (
                           <button onClick={() => {
-                            setStep(0)
+                            setStep(resumeMission(mission.id,isCompleted))
                             setActiveMission(mission.id)
                           }}>
                             {isCompleted ? 'RIVEDI →' : 'ENTRA →'}
@@ -2081,8 +2289,8 @@ function App() {
               {document16}
               <TaskCard
                 title="Registra il versamento"
-                description="Gli assegni bancari vengono versati sul conto corrente aziendale. Devi registrare l'aumento della disponibilità bancaria e la diminuzione degli assegni in portafoglio."
-                hint="La Banca c/c aumenta e si registra in Dare. Gli assegni bancari diminuiscono e si registrano in Avere."
+                description="Gli assegni vengono versati sul conto corrente aziendale. Devi registrare l'aumento della disponibilità bancaria e la diminuzione degli assegni in portafoglio."
+                hint="La Banca c/c aumenta e si registra in Dare. Gli assegni diminuiscono e si registrano in Avere."
                 buttonText="REGISTRA L'OPERAZIONE"
                 onClick={() => setStep(3)}
               />
@@ -2110,7 +2318,7 @@ function App() {
               <div className="hint">
                 <strong>Riepilogo delle registrazioni</strong>
                 <p>15 settembre: costituzione dell'impresa per € 90.000.</p>
-                <p>16 settembre: versamento degli assegni bancari per € 45.000.</p>
+                <p>16 settembre: versamento degli assegni per € 45.000.</p>
               </div>
               <button
                 className="primary-button"
@@ -2141,7 +2349,7 @@ function App() {
               {document20}
               <TaskCard
                 title="Registra la fattura"
-                description="Devi rilevare il costo delle merci, il costo del trasporto, l'IVA a credito e il debito verso il fornitore."
+                description="Esamina il documento e determina autonomamente i conti e gli importi da registrare."
                 hint="Il trasporto addebitato dal fornitore concorre alla base imponibile IVA. Il debito verso il fornitore comprende l'intero importo della fattura."
                 buttonText="INIZIA LA REGISTRAZIONE"
                 onClick={() => setStep(1)}
@@ -2366,7 +2574,8 @@ function App() {
         <AdvancedMission key={activeMission} id={activeMission} step={step} setStep={setStep}
           records={activeMission === 4 ? records4 : records5}
           setRecords={activeMission === 4 ? setRecords4 : setRecords5}
-          finalDocuments={finalDocuments}
+          finalDocuments={finalDocuments} score={score} transportDecisionDone={transportDecisionDone} setTransportDecisionDone={setTransportDecisionDone}
+          onTransportWrongChoice={() => setTransportWrongChoices(value=>value+1)} onTransportCheck={() => setTransportChecks(value=>value+1)}
           onExit={() => { setStep(0); setActiveMission(0) }}
           onComplete={() => activeMission === 4 ? setMission4Completed(true) : setMission5Completed(true)} />
       ) : (
@@ -2387,6 +2596,7 @@ function App() {
         NOVA TECH <span>·</span> LABORATORIO DI ECONOMIA AZIENDALE
       </footer>
     </div>
+    </HintContext.Provider>
   )
 }
 
