@@ -1,5 +1,6 @@
 
-import { useState, useEffect, useId, useRef } from 'react'
+import { useState, useEffect, useLayoutEffect, useId, useRef } from 'react'
+import { createPortal } from 'react-dom'
 import './App.css'
 
 function usePersistentState(key, initialValue) {
@@ -106,23 +107,94 @@ const normalizeAccount = value => String(value ?? '')
   .toLocaleLowerCase('it-IT')
   .trim()
 
-function AccountPicker({ value, onChange, rowNumber }) {
+function AccountPicker({ value, onChange, rowNumber, disabled = false }) {
   const listId = useId()
   const inputRef = useRef(null)
   const optionRefs = useRef([])
+  const listRef = useRef(null)
   const [open, setOpen] = useState(false)
   const [activeIndex, setActiveIndex] = useState(-1)
+  const [menuPosition, setMenuPosition] = useState(null)
   const query = normalizeAccount(value)
   const matches = sortedAccounts.filter(account =>
     normalizeAccount(account).includes(query)
   )
   const validAccount = sortedAccounts.includes(value)
 
-  useEffect(() => {
-    if (open && activeIndex >= 0) {
-      optionRefs.current[activeIndex]?.scrollIntoView({ block: 'nearest' })
+  // Posiziona l'elenco rispetto al campo, fuori dai contenitori del giornale.
+  // Se lo spazio sotto non basta, apre la tendina verso l'alto.
+  useLayoutEffect(() => {
+    if (!open || disabled) {
+      setMenuPosition(null)
+      return
     }
-  }, [open, activeIndex])
+
+    function updatePosition() {
+      const input = inputRef.current
+      if (!input) return
+      const rect = input.getBoundingClientRect()
+      const viewport = window.visualViewport
+      const viewLeft = viewport?.offsetLeft ?? 0
+      const viewTop = viewport?.offsetTop ?? 0
+      const viewWidth = viewport?.width ?? document.documentElement.clientWidth
+      const viewHeight = viewport?.height ?? window.innerHeight
+      const margin = 8
+      const gap = 4
+      const maxListHeight = 205
+      const viewRight = viewLeft + viewWidth
+      const viewBottom = viewTop + viewHeight
+      const spaceBelow = Math.max(0, viewBottom - rect.bottom - gap - margin)
+      const spaceAbove = Math.max(0, rect.top - viewTop - gap - margin)
+      const opensAbove = spaceBelow < maxListHeight && spaceAbove > spaceBelow
+      const width = Math.max(0, Math.min(Math.max(rect.width, 220), viewWidth - margin * 2))
+      const left = Math.max(viewLeft + margin, Math.min(rect.left, viewRight - margin - width))
+      const visible = rect.bottom > viewTop && rect.top < viewBottom &&
+        rect.right > viewLeft && rect.left < viewRight
+      const next = {
+        left,
+        top: opensAbove ? rect.top - gap : rect.bottom + gap,
+        width,
+        maxHeight: Math.min(maxListHeight, opensAbove ? spaceAbove : spaceBelow),
+        transform: opensAbove ? 'translateY(-100%)' : 'none',
+        visibility: visible ? 'visible' : 'hidden',
+      }
+      setMenuPosition(previous =>
+        previous && Object.keys(next).every(key => previous[key] === next[key])
+          ? previous : next
+      )
+    }
+
+    updatePosition()
+    window.addEventListener('resize', updatePosition)
+    window.addEventListener('scroll', updatePosition, true)
+    window.visualViewport?.addEventListener('resize', updatePosition)
+    window.visualViewport?.addEventListener('scroll', updatePosition)
+    const observer = typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(updatePosition) : null
+    if (inputRef.current) observer?.observe(inputRef.current)
+    return () => {
+      window.removeEventListener('resize', updatePosition)
+      window.removeEventListener('scroll', updatePosition, true)
+      window.visualViewport?.removeEventListener('resize', updatePosition)
+      window.visualViewport?.removeEventListener('scroll', updatePosition)
+      observer?.disconnect()
+    }
+  }, [open, disabled])
+
+  // Scorre solo l'elenco: la pagina e il campo rimangono fermi.
+  useLayoutEffect(() => {
+    if (!open || activeIndex < 0 || !menuPosition) return
+    const option = optionRefs.current[activeIndex]
+    const list = listRef.current
+    if (!option || !list) return
+    const itemRect = option.getBoundingClientRect()
+    const listRect = list.getBoundingClientRect()
+    if (itemRect.top < listRect.top + list.clientTop) {
+      list.scrollTop -= listRect.top + list.clientTop - itemRect.top
+    } else if (itemRect.bottom > listRect.top + list.clientTop + list.clientHeight) {
+      list.scrollTop += itemRect.bottom - (listRect.top + list.clientTop + list.clientHeight)
+    }
+  }, [open, activeIndex, menuPosition])
 
   function choose(account) {
     onChange(account)
@@ -176,10 +248,11 @@ function AccountPicker({ value, onChange, rowNumber }) {
   }
 
   return (
-    <div style={{ position: 'relative', minWidth: 0, zIndex: open ? 20 : 'auto' }}>
+    <div style={{ position: 'relative', minWidth: 0 }}>
       <div style={{ position: 'relative' }}>
         <input
           ref={inputRef}
+          disabled={disabled}
           type="text"
           role="combobox"
           aria-label={`Conto riga ${rowNumber}`}
@@ -211,6 +284,7 @@ function AccountPicker({ value, onChange, rowNumber }) {
         <button
           type="button"
           tabIndex={-1}
+          disabled={disabled}
           aria-label={open ? 'Chiudi elenco conti' : 'Apri elenco conti'}
           onMouseDown={event => event.preventDefault()}
           onClick={() => {
@@ -233,15 +307,17 @@ function AccountPicker({ value, onChange, rowNumber }) {
           }}
         >{open ? '▴' : '▾'}</button>
       </div>
-      {open && (
+      {open && !disabled && menuPosition && createPortal(
         <div
+          ref={listRef}
           id={listId}
           role="listbox"
           aria-label="Conti disponibili"
           style={{
-            position: 'absolute', top: 'calc(100% + 4px)', left: 0,
-            width: '100%', minWidth: 'min(220px, 75vw)',
-            maxHeight: '205px', overflowY: 'auto', boxSizing: 'border-box',
+            position: 'fixed',
+            ...menuPosition,
+            zIndex: 1100,
+            overflowY: 'auto', boxSizing: 'border-box',
             background: '#fff', color: '#172334',
             border: '1px solid #d8dee8', borderRadius: '8px',
             boxShadow: '0 8px 22px rgba(20, 35, 55, .16)',
@@ -272,7 +348,8 @@ function AccountPicker({ value, onChange, rowNumber }) {
               {account}
             </div>
           ))}
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   )
@@ -287,8 +364,11 @@ function JournalEditor({
   success,
   onContinue,
   document,
+  lockCompleted = false,
 }) {
+  const locked = lockCompleted && success
   function updateRow(index, field, value) {
+    if (locked) return
     setEntries(previous =>
       previous.map((row, i) =>
         i === index ? { ...row, [field]: value } : row
@@ -328,6 +408,7 @@ function JournalEditor({
                 value={row.account}
                 onChange={value => updateRow(index, 'account', value)}
                 rowNumber={index + 1}
+                disabled={locked}
               />
 
               <input
@@ -335,6 +416,7 @@ function JournalEditor({
                 min="0"
                 placeholder="0"
                 value={row.debit}
+                disabled={locked}
                 onChange={e => updateRow(index, 'debit', e.target.value)}
                 aria-label={`Dare riga ${index + 1}`}
                 style={{
@@ -351,6 +433,7 @@ function JournalEditor({
                 min="0"
                 placeholder="0"
                 value={row.credit}
+                disabled={locked}
                 onChange={e => updateRow(index, 'credit', e.target.value)}
                 aria-label={`Avere riga ${index + 1}`}
                 style={{
@@ -384,8 +467,8 @@ function JournalEditor({
         <div className="hint">
           <strong>💡 Ricorda</strong>
           <p>
-            Una scrittura contabile è corretta quando il totale Dare
-            coincide con il totale Avere.
+            Il totale Dare deve coincidere con il totale Avere.
+            Verifica anche che i conti e gli importi siano corretti.
           </p>
         </div>
 
@@ -423,10 +506,12 @@ function TaskCard({ title, description, hint, buttonText, onClick }) {
       <span className="eyebrow">IL TUO INCARICO</span>
       <h2>{title}</h2>
       <p>{description}</p>
-      <div className="hint">
-        <strong>💡 Suggerimento</strong>
-        <p>{hint}</p>
-      </div>
+      {hint && (
+        <div className="hint">
+          <strong>💡 Suggerimento</strong>
+          <p>{hint}</p>
+        </div>
+      )}
       <button className="primary-button" onClick={onClick}>
         {buttonText} →
       </button>
@@ -735,6 +820,221 @@ function Calculator() {
   )
 }
 
+
+// Missioni 4 e 5. Documenti e soluzioni separati dalla logica di visualizzazione.
+const debit = (account, amount) => ({ account, debit: amount, credit: 0 })
+const credit = (account, amount) => ({ account, debit: 0, credit: amount })
+const documentRow = (label, value) => ({ label, value })
+const advancedMissions = {
+  4: {
+    title: 'Le spese accessorie',
+    description: 'Distingui le clausole di consegna, registra le fatture di acquisto e gestisci il trasporto affidato a un vettore.',
+    finishTitle: 'Trasporti sotto controllo!',
+    finishText: 'Hai gestito le spese accessorie e distinto correttamente gli obblighi del compratore e del venditore.',
+    operations: [
+      {
+        date: '01 OTTOBRE', number: '008', label: 'FATTURA DI ACQUISTO',
+        title: 'Acquisto franco magazzino venditore',
+        description: 'NOVA TECH acquista da Delta S.r.l. merci per € 6.000, oltre IVA al 22%. La consegna è franco magazzino venditore, porto assegnato: il trasporto è a carico di NOVA TECH e sarà fatturato direttamente da un vettore. La fattura di Delta S.r.l. viene regolata successivamente.',
+        rows: [documentRow('Fornitore', 'Delta S.r.l.'), documentRow('Merci', '€ 6.000,00'), documentRow('IVA', '22%'), documentRow('Consegna', 'FMV · porto assegnato'), documentRow('Pagamento', 'Differito')],
+        task: 'Registra la fattura delle merci',
+        instruction: 'Registra soltanto la fattura di Delta S.r.l. Il trasporto sarà oggetto di un documento distinto.',
+        hint: 'Con la clausola franco magazzino venditore le spese di trasporto sono a carico del compratore. Non inserire nella fattura delle merci costi che il fornitore non ha addebitato.',
+        expected: [debit('Merci c/acquisti', 6000), debit('IVA ns/credito', 1320), credit('Debiti v/fornitori', 7320)],
+        summary: '1 ottobre: fattura merci € 7.320, IVA compresa; trasporto escluso.',
+      },
+      {
+        date: '02 OTTOBRE', number: '009', label: 'FATTURA DEL VETTORE',
+        title: 'Trasporto a carico del compratore',
+        description: 'Il vettore Logistica Tirrena S.r.l. invia a NOVA TECH la propria fattura per il trasporto delle merci acquistate il 1 ottobre: € 300, oltre IVA al 22%. Il pagamento avverrà con bonifico il giorno successivo.',
+        rows: [documentRow('Fornitore del servizio', 'Logistica Tirrena S.r.l.'), documentRow('Servizio', 'Trasporto merci del 01/10'), documentRow('Imponibile', '€ 300,00'), documentRow('IVA', '22%')],
+        task: 'Registra la fattura del vettore',
+        instruction: 'Calcola il totale della fattura e registra il costo del servizio e il debito verso il vettore.',
+        hint: 'Il servizio di trasporto è un costo distinto dall’acquisto delle merci. La fattura del vettore genera un debito commerciale.',
+        expected: [debit('Spese di trasporto', 300), debit('IVA ns/credito', 66), credit('Debiti v/fornitori', 366)],
+        summary: '2 ottobre: fattura del vettore € 366, di cui IVA € 66.',
+      },
+      {
+        date: '03 OTTOBRE', number: '010', label: 'OPERAZIONE BANCARIA',
+        title: 'Pagamento del vettore',
+        description: 'NOVA TECH dispone un bonifico a favore di Logistica Tirrena S.r.l. per saldare interamente la fattura del 2 ottobre. Non sono previste commissioni bancarie.',
+        rows: [documentRow('Beneficiario', 'Logistica Tirrena S.r.l.'), documentRow('Riferimento', 'Fattura del 02/10'), documentRow('Imponibile fattura', '€ 300,00'), documentRow('IVA', '22%'), documentRow('Pagamento', 'Bonifico bancario')],
+        task: 'Registra il pagamento del trasporto',
+        instruction: 'Determina l’importo del bonifico e registra il saldo del debito verso il vettore.',
+        hint: 'La fattura del trasporto è già stata rilevata: il pagamento estingue il debito, senza registrare nuovamente il costo o l’IVA.',
+        expected: [debit('Debiti v/fornitori', 366), credit('Banca c/c', 366)],
+        summary: '3 ottobre: saldo del debito verso il vettore mediante bonifico di € 366.',
+      },
+      {
+        date: '04 OTTOBRE', number: '011', label: 'FATTURA DI ACQUISTO',
+        title: 'Acquisto franco magazzino compratore',
+        description: 'NOVA TECH acquista da Prisma S.r.l. merci per € 4.200, oltre IVA al 22%. La consegna è franco magazzino compratore, porto franco: il trasporto è interamente a carico di Prisma S.r.l. e non viene addebitato a NOVA TECH. Il pagamento è differito.',
+        rows: [documentRow('Fornitore', 'Prisma S.r.l.'), documentRow('Merci', '€ 4.200,00'), documentRow('IVA', '22%'), documentRow('Consegna', 'FMC · porto franco'), documentRow('Pagamento', 'Differito')],
+        task: 'Registra il nuovo acquisto',
+        instruction: 'Determina quali costi devono essere rilevati nella contabilità di NOVA TECH.',
+        hint: 'Con la clausola franco magazzino compratore, il venditore sostiene il costo del trasporto. In questo caso il compratore registra solo ciò che gli è fatturato.',
+        expected: [debit('Merci c/acquisti', 4200), debit('IVA ns/credito', 924), credit('Debiti v/fornitori', 5124)],
+        summary: '4 ottobre: fattura merci € 5.124, senza spese di trasporto a carico di NOVA TECH.',
+      },
+    ],
+  },
+  5: {
+    title: 'Contabilità sotto controllo',
+    description: 'Sfida finale: gestisci cinque documenti di nuove operazioni aziendali. Calcola gli importi e scegli autonomamente i conti.',
+    finishTitle: 'Complimenti, contabile di NOVA TECH!',
+    finishText: 'Hai completato il percorso di cinque missioni. Hai gestito costituzione, acquisti, rettifiche, spese accessorie e pagamenti.',
+    operations: [
+      {
+        date: '07 OTTOBRE', number: '012', label: 'FATTURA DI ACQUISTO',
+        title: 'Una nuova fornitura di merci',
+        description: 'NOVA TECH riceve da Orion S.r.l. una fattura per merci di € 4.800 e spese di trasporto addebitate dal fornitore di € 200. Entrambi gli importi sono soggetti a IVA al 22%. Il pagamento avverrà successivamente con bonifico.',
+        rows: [documentRow('Fornitore', 'Orion S.r.l.'), documentRow('Merci', '€ 4.800,00'), documentRow('Trasporto addebitato', '€ 200,00'), documentRow('IVA', '22%'), documentRow('Pagamento', 'Differito')],
+        task: 'Elabora il documento n. 012', instruction: 'Registra l’operazione nel libro giornale.',
+        expected: [debit('Merci c/acquisti', 4800), debit('Spese di trasporto', 200), debit('IVA ns/credito', 1100), credit('Debiti v/fornitori', 6100)],
+        summary: '7 ottobre: fattura Orion S.r.l. € 6.100.',
+      },
+      {
+        date: '08 OTTOBRE', number: '013', label: 'FATTURA DI ACQUISTO',
+        title: 'Materiali per l’attività aziendale',
+        description: 'NOVA TECH riceve da UfficioPiù S.r.l. una fattura per materiali di consumo destinati all’attività corrente per € 350, oltre IVA al 22%. La fattura sarà saldata in contanti il 12 ottobre.',
+        rows: [documentRow('Fornitore', 'UfficioPiù S.r.l.'), documentRow('Materiali di consumo', '€ 350,00'), documentRow('IVA', '22%'), documentRow('Pagamento', 'Differito')],
+        task: 'Elabora il documento n. 013', instruction: 'Registra l’operazione nel libro giornale.',
+        expected: [debit('Materiali di consumo c/acquisti', 350), debit('IVA ns/credito', 77), credit('Debiti v/fornitori', 427)],
+        summary: '8 ottobre: fattura materiali di consumo € 427.',
+      },
+      {
+        date: '09 OTTOBRE', number: '014', label: 'NOTA DI CREDITO RICEVUTA',
+        title: 'Merce non conforme',
+        description: 'NOVA TECH restituisce a Orion S.r.l. merci acquistate il 7 ottobre per € 600. Il fornitore emette una nota di credito con IVA al 22%. Le spese di trasporto della fattura originaria non sono rimborsate. La fattura è ancora da saldare.',
+        rows: [documentRow('Fornitore', 'Orion S.r.l.'), documentRow('Riferimento', 'Fattura del 07/10'), documentRow('Merci restituite', '€ 600,00'), documentRow('IVA', '22%')],
+        task: 'Elabora il documento n. 014', instruction: 'Registra l’operazione nel libro giornale.',
+        expected: [debit('Debiti v/fornitori', 732), credit('Resi su acquisti', 600), credit('IVA ns/credito', 132)],
+        summary: '9 ottobre: nota di credito Orion S.r.l. € 732.',
+      },
+      {
+        date: '11 OTTOBRE', number: '015', label: 'OPERAZIONE BANCARIA',
+        title: 'Bonifico a Orion S.r.l.',
+        description: 'NOVA TECH salda con bonifico il debito residuo relativo alla fattura del 7 ottobre, tenendo conto della nota di credito del 9 ottobre. Nessuna commissione bancaria.',
+        rows: [documentRow('Beneficiario', 'Orion S.r.l.'), documentRow('Fattura del 07/10', 'Merci € 4.800 + trasporto € 200 + IVA 22%'), documentRow('Nota di credito del 09/10', '€ 600 + IVA 22%'), documentRow('Pagamento', 'Bonifico bancario')],
+        task: 'Elabora il documento n. 015', instruction: 'Calcola l’importo e registra l’operazione nel libro giornale.',
+        expected: [debit('Debiti v/fornitori', 5368), credit('Banca c/c', 5368)],
+        summary: '11 ottobre: saldo del debito residuo verso Orion S.r.l. € 5.368.',
+      },
+      {
+        date: '12 OTTOBRE', number: '016', label: 'QUIETANZA DI PAGAMENTO',
+        title: 'Saldo in contanti',
+        description: 'NOVA TECH paga in contanti la fattura di UfficioPiù S.r.l. dell’8 ottobre per materiali di consumo.',
+        rows: [documentRow('Beneficiario', 'UfficioPiù S.r.l.'), documentRow('Riferimento', 'Fattura del 08/10'), documentRow('Imponibile fattura', '€ 350,00'), documentRow('IVA', '22%'), documentRow('Pagamento', 'Contanti')],
+        task: 'Elabora il documento n. 016', instruction: 'Calcola l’importo e registra l’operazione nel libro giornale.',
+        expected: [debit('Debiti v/fornitori', 427), credit('Denaro in cassa', 427)],
+        summary: '12 ottobre: pagamento in contanti di € 427.',
+      },
+    ],
+  },
+}
+
+// Tutte le registrazioni devono essere corrette; le righe vuote non contano.
+function advancedEntryIsCorrect(entries, expected) {
+  const filled = entries.filter(row => row.account || row.debit || row.credit)
+  return filled.length === expected.length && expected.every(item => filled.some(row =>
+    row.account === item.account &&
+    Number(row.debit || 0) === item.debit &&
+    Number(row.credit || 0) === item.credit
+  ))
+}
+
+function AdvancedMission({ id, step, setStep, onExit, onComplete }) {
+  const mission = advancedMissions[id]
+  const operations = mission.operations
+  const total = operations.length
+  const [records, setRecords] = usePersistentState(`nova-tech-mission-${id}-records`,
+    operations.map(operation => ({
+      entries: makeRows(id === 5 ? 5 : operation.expected.length),
+      feedback: '',
+      success: false,
+    }))
+  )
+  const completedOperations = records.filter(record => record.success).length
+  const index = Math.floor(step / 2)
+  const finished = step >= total * 2 && completedOperations === total
+  const safeIndex = index < total ? index : records.findIndex(record => !record.success)
+  const operation = operations[safeIndex]
+  const record = records[safeIndex]
+
+  function updateEntries(updater) {
+    setRecords(previous => previous.map((item, i) => i === safeIndex && !item.success
+      ? { ...item, entries: typeof updater === 'function' ? updater(item.entries) : updater }
+      : item))
+  }
+
+  function check() {
+    if (!record || record.success) return
+    const valid = advancedEntryIsCorrect(record.entries, operation.expected)
+    setRecords(previous => previous.map((item, i) => i === safeIndex ? {
+      ...item,
+      success: valid,
+      feedback: valid ? 'Registrazione corretta! Puoi continuare.' :
+        'La registrazione non è ancora corretta. Controlla i conti, gli importi e la collocazione in Dare e Avere.',
+    } : item))
+    if (valid && records.every((item, i) => i === safeIndex || item.success)) onComplete()
+  }
+
+  function advance() {
+    if (!record?.success) return
+    if (safeIndex === total - 1) {
+      const firstIncomplete = records.findIndex(item => !item.success)
+      if (firstIncomplete === -1) {
+        onComplete()
+        setStep(total * 2)
+      } else setStep(firstIncomplete * 2)
+    } else setStep((safeIndex + 1) * 2)
+  }
+
+  const document = operation && (
+    <DocumentCard date={operation.date} label={operation.label} title={operation.title}
+      description={operation.description} rows={operation.rows} number={operation.number} />
+  )
+
+  return (
+    <main className="mission-page">
+      <button className="back-button" onClick={onExit}>← TORNA ALLE MISSIONI</button>
+      <div className="mission-header">
+        <span className="eyebrow">MISSIONE 0{id} · NOVA TECH</span>
+        <h1>{mission.title}</h1>
+        <p>{mission.description}</p>
+        <p style={{ marginTop: '12px', fontWeight: 600 }}>
+          REGISTRAZIONI COMPLETATE · {completedOperations} / {total}
+        </p>
+      </div>
+      {finished ? (
+        <section className="entry-card">
+          <span className="eyebrow">{id === 5 ? 'PERCORSO COMPLETATO' : 'MISSIONE COMPLETATA'}</span>
+          <h2>{mission.finishTitle}</h2>
+          <p>{mission.finishText}</p>
+          <div className="hint">
+            <strong>Riepilogo delle registrazioni</strong>
+            {operations.map(item => <p key={item.number}>{item.summary}</p>)}
+          </div>
+          {id === 5 && <p><strong>5 / 5 missioni completate · 500 punti</strong></p>}
+          <button className="primary-button" onClick={onExit}>TORNA ALLE MISSIONI →</button>
+        </section>
+      ) : operation && record && (
+        step % 2 === 0 ? (
+          <section className="mission-content" key={operation.number}>
+            {document}
+            <TaskCard title={operation.task} description={operation.instruction} hint={operation.hint}
+              buttonText="INIZIA LA REGISTRAZIONE" onClick={() => setStep(safeIndex * 2 + 1)} />
+          </section>
+        ) : (
+          <JournalEditor key={operation.number} date={operation.date} document={document}
+            entries={record.entries} setEntries={updateEntries} onCheck={check}
+            feedback={record.feedback} success={record.success} onContinue={advance} lockCompleted />
+        )
+      )}
+    </main>
+  )
+}
+
 function App() {
   const [student, setStudent] = usePersistentState('nova-tech-student', {
     name: '',
@@ -807,6 +1107,9 @@ function App() {
   const [success24, setSuccess24] = usePersistentState('nova-tech-success-24', false)
   const [success25, setSuccess25] = usePersistentState('nova-tech-success-25', false)
   const [success28, setSuccess28] = usePersistentState('nova-tech-success-28', false)
+
+  const [mission4Completed, setMission4Completed] = usePersistentState('nova-tech-mission4-completed', false)
+  const [mission5Completed, setMission5Completed] = usePersistentState('nova-tech-mission5-completed', false)
 
   function checkEntry(entries, expected, setFeedback, setSuccess, message) {
     const filled = entries.filter(row =>
@@ -984,6 +1287,7 @@ function App() {
   }
 
   const completedCount = Number(completed) + Number(mission2Completed) + Number(mission3Completed)
+    + Number(mission4Completed) + Number(mission5Completed)
 
   const document15 = (
     <DocumentCard
@@ -1205,12 +1509,16 @@ function App() {
                 const isCompleted =
                   mission.id === 1 ? completed :
                   mission.id === 2 ? mission2Completed :
-                  mission.id === 3 ? mission3Completed : false
+                  mission.id === 3 ? mission3Completed :
+                  mission.id === 4 ? mission4Completed :
+                  mission.id === 5 ? mission5Completed : false
 
                 const isAvailable =
                   mission.id === 1 ||
                   (mission.id === 2 && completed) ||
-                  (mission.id === 3 && mission2Completed)
+                  (mission.id === 3 && mission2Completed) ||
+                  (mission.id === 4 && mission3Completed) ||
+                  (mission.id === 5 && mission4Completed)
 
                 return (
                   <article
@@ -1568,6 +1876,10 @@ function App() {
             </section>
           )}
         </main>
+      ) : (activeMission === 4 && mission3Completed) || (activeMission === 5 && mission4Completed) ? (
+        <AdvancedMission key={activeMission} id={activeMission} step={step} setStep={setStep}
+          onExit={() => { setStep(0); setActiveMission(0) }}
+          onComplete={() => activeMission === 4 ? setMission4Completed(true) : setMission5Completed(true)} />
       ) : (
         <main className="mission-page">
           <button className="back-button" onClick={() => setActiveMission(0)}>
@@ -1580,7 +1892,7 @@ function App() {
         </main>
       )}
 
-      {started && activeMission > 0 && activeMission <= 3 && <Calculator />}
+      {started && activeMission > 0 && activeMission <= 5 && <Calculator />}
 
       <footer>
         NOVA TECH <span>·</span> LABORATORIO DI ECONOMIA AZIENDALE
