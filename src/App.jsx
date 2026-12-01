@@ -1,12 +1,27 @@
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useId, useRef } from 'react'
 import './App.css'
 
 function usePersistentState(key, initialValue) {
   const [value, setValue] = useState(() => {
     try {
       const saved = localStorage.getItem(key)
-      return saved !== null ? JSON.parse(saved) : initialValue
+      if (saved === null) return initialValue
+      const parsed = JSON.parse(saved)
+      if (key.startsWith('nova-tech-entry-') && Array.isArray(parsed)) {
+        const renamedAccounts = {
+          'Cassa': 'Denaro in cassa',
+          'Capitale netto': 'Patrimonio netto',
+          'Trasporti su acquisti': 'Spese di trasporto',
+          'Materiale di consumo c/acquisti': 'Materiali di consumo c/acquisti',
+          "Macchine d'ufficio": 'Attrezzature informatiche',
+        }
+        return parsed.map(row => ({
+          ...row,
+          account: renamedAccounts[row.account] ?? row.account,
+        }))
+      }
+      return parsed
     } catch {
       return initialValue
     }
@@ -32,17 +47,21 @@ const missions = [
 ]
 
 const accountOptions = [
-  'Cassa',
+  'Denaro in cassa',
   'Assegni bancari',
   'Mobili e arredi',
   'Attrezzature informatiche',
-  'Capitale netto',
+  'Patrimonio netto',
   'Banca c/c',
+  'Merci',
+  'Materiali di consumo',
   'Merci c/acquisti',
-  'Trasporti su acquisti',
+  'Spese di trasporto',
   'IVA ns/credito',
-  'Materiale di consumo c/acquisti',
+  'Materiali di consumo c/acquisti',
   'Debiti v/fornitori',
+  'Resi su acquisti',
+  'Ribassi e abbuoni attivi',
 ]
 
 const makeRows = number =>
@@ -78,6 +97,187 @@ function DocumentCard({ date, label, title, description, rows, number }) {
   )
 }
 
+// Ricerca dei conti: lo stesso elenco completo per ogni registrazione.
+const sortedAccounts = [...accountOptions].sort((a, b) => a.localeCompare(b, 'it'))
+
+const normalizeAccount = value => String(value ?? '')
+  .normalize('NFD')
+  .replace(/[\u0300-\u036f]/g, '')
+  .toLocaleLowerCase('it-IT')
+  .trim()
+
+function AccountPicker({ value, onChange, rowNumber }) {
+  const listId = useId()
+  const inputRef = useRef(null)
+  const optionRefs = useRef([])
+  const [open, setOpen] = useState(false)
+  const [activeIndex, setActiveIndex] = useState(-1)
+  const query = normalizeAccount(value)
+  const matches = sortedAccounts.filter(account =>
+    normalizeAccount(account).includes(query)
+  )
+  const validAccount = sortedAccounts.includes(value)
+
+  useEffect(() => {
+    if (open && activeIndex >= 0) {
+      optionRefs.current[activeIndex]?.scrollIntoView({ block: 'nearest' })
+    }
+  }, [open, activeIndex])
+
+  function choose(account) {
+    onChange(account)
+    setOpen(false)
+    setActiveIndex(-1)
+  }
+
+  function handleChange(event) {
+    onChange(event.target.value)
+    setActiveIndex(-1)
+    setOpen(true)
+  }
+
+  function handleBlur() {
+    const exact = sortedAccounts.find(account =>
+      normalizeAccount(account) === normalizeAccount(value)
+    )
+    if (exact && exact !== value) onChange(exact)
+    setOpen(false)
+    setActiveIndex(-1)
+  }
+
+  function handleKeyDown(event) {
+    if (event.key === 'Escape') {
+      setOpen(false)
+      setActiveIndex(-1)
+      return
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      setOpen(true)
+      if (!matches.length) return
+      setActiveIndex(previous => {
+        if (!open || previous < 0) {
+          return event.key === 'ArrowDown' ? 0 : matches.length - 1
+        }
+        return event.key === 'ArrowDown'
+          ? (previous + 1) % matches.length
+          : (previous - 1 + matches.length) % matches.length
+      })
+      return
+    }
+    if (event.key === 'Enter' && open) {
+      event.preventDefault()
+      if (activeIndex >= 0 && matches[activeIndex]) {
+        choose(matches[activeIndex])
+      } else if (matches.length === 1) {
+        choose(matches[0])
+      }
+    }
+  }
+
+  return (
+    <div style={{ position: 'relative', minWidth: 0, zIndex: open ? 20 : 'auto' }}>
+      <div style={{ position: 'relative' }}>
+        <input
+          ref={inputRef}
+          type="text"
+          role="combobox"
+          aria-label={`Conto riga ${rowNumber}`}
+          aria-expanded={open}
+          aria-autocomplete="list"
+          aria-controls={open ? listId : undefined}
+          aria-activedescendant={open && activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined}
+          aria-invalid={Boolean(value) && !validAccount && !open}
+          autoComplete="off"
+          spellCheck={false}
+          value={value}
+          placeholder="Cerca conto..."
+          onChange={handleChange}
+          onFocus={() => { setOpen(true); setActiveIndex(-1) }}
+          onClick={() => setOpen(true)}
+          onBlur={handleBlur}
+          onKeyDown={handleKeyDown}
+          style={{
+            width: '100%',
+            minWidth: 0,
+            boxSizing: 'border-box',
+            padding: '10px 28px 10px 10px',
+            border: `1px solid ${value && !validAccount && !open ? '#c2413b' : '#d8dee8'}`,
+            borderRadius: '7px',
+            background: '#fff',
+            color: '#172334',
+          }}
+        />
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label={open ? 'Chiudi elenco conti' : 'Apri elenco conti'}
+          onMouseDown={event => event.preventDefault()}
+          onClick={() => {
+            if (open) {
+              setOpen(false)
+              setActiveIndex(-1)
+            } else {
+              inputRef.current?.focus()
+              setOpen(true)
+              setActiveIndex(-1)
+            }
+          }}
+          style={{
+            position: 'absolute', top: '50%', right: '4px',
+            transform: 'translateY(-50%)',
+            width: '23px', height: '26px', minWidth: 0,
+            padding: 0, margin: 0, border: 0, borderRadius: '4px',
+            background: 'transparent', color: '#586578', cursor: 'pointer',
+            fontSize: '13px', lineHeight: 1,
+          }}
+        >{open ? '▴' : '▾'}</button>
+      </div>
+      {open && (
+        <div
+          id={listId}
+          role="listbox"
+          aria-label="Conti disponibili"
+          style={{
+            position: 'absolute', top: 'calc(100% + 4px)', left: 0,
+            width: '100%', minWidth: 'min(220px, 75vw)',
+            maxHeight: '205px', overflowY: 'auto', boxSizing: 'border-box',
+            background: '#fff', color: '#172334',
+            border: '1px solid #d8dee8', borderRadius: '8px',
+            boxShadow: '0 8px 22px rgba(20, 35, 55, .16)',
+            textAlign: 'left',
+          }}
+        >
+          {matches.length === 0 ? (
+            <div role="status" style={{ padding: '12px', fontSize: '13px', color: '#586578' }}>
+              Nessun conto trovato
+            </div>
+          ) : matches.map((account, index) => (
+            <div
+              key={account}
+              id={`${listId}-${index}`}
+              ref={element => { optionRefs.current[index] = element }}
+              role="option"
+              aria-selected={account === value}
+              onMouseDown={event => event.preventDefault()}
+              onMouseEnter={() => setActiveIndex(index)}
+              onClick={() => choose(account)}
+              style={{
+                padding: '10px 12px', cursor: 'pointer', fontSize: '13px',
+                lineHeight: 1.4, overflowWrap: 'anywhere',
+                background: index === activeIndex ? '#e5eefc' : account === value ? '#f0f4f9' : '#fff',
+                borderBottom: index === matches.length - 1 ? 0 : '1px solid #edf0f4',
+              }}
+            >
+              {account}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function JournalEditor({
   date,
   entries,
@@ -88,10 +288,6 @@ function JournalEditor({
   onContinue,
   document,
 }) {
-  const [shuffledAccounts] = useState(() =>
-    [...accountOptions].sort(() => Math.random() - 0.5)
-  )
-
   function updateRow(index, field, value) {
     setEntries(previous =>
       previous.map((row, i) =>
@@ -115,8 +311,8 @@ function JournalEditor({
         <span className="eyebrow">LIBRO GIORNALE · {date} · ANNO N</span>
         <h2>Inserisci la scrittura contabile</h2>
         <p>
-          Per ogni riga seleziona il conto e inserisci l'importo in Dare
-          oppure in Avere.
+          Per ogni riga digita il nome del conto, selezionalo dall'elenco
+          e inserisci l'importo in Dare oppure in Avere.
         </p>
 
         <div className="journal">
@@ -128,26 +324,11 @@ function JournalEditor({
 
           {entries.map((row, index) => (
             <div className="journal-row" key={index}>
-              <select
+              <AccountPicker
                 value={row.account}
-                onChange={e => updateRow(index, 'account', e.target.value)}
-                aria-label={`Conto riga ${index + 1}`}
-                style={{
-                  width: '100%',
-                  minWidth: 0,
-                  padding: '10px',
-                  border: '1px solid #d8dee8',
-                  borderRadius: '7px',
-                  background: '#fff',
-                }}
-              >
-                <option value="">Seleziona conto...</option>
-                {shuffledAccounts.map(account => (
-                  <option key={account} value={account}>
-                    {account}
-                  </option>
-                ))}
-              </select>
+                onChange={value => updateRow(index, 'account', value)}
+                rowNumber={index + 1}
+              />
 
               <input
                 type="number"
@@ -253,6 +434,307 @@ function TaskCard({ title, description, hint, buttonText, onClick }) {
   )
 }
 
+// Calcolatrice generica: non legge i dati delle missioni e non suggerisce soluzioni.
+function calculateExpression(expression) {
+  const source = expression.replace(/\s/g, '').replace(/,/g, '.')
+    .replace(/×/g, '*').replace(/÷/g, '/').replace(/−/g, '-')
+  if (!source || source.length > 160) throw new Error('Espressione non valida')
+  let index = 0
+
+  function take(character) {
+    if (source[index] !== character) return false
+    index += 1
+    return true
+  }
+
+  function primary() {
+    let value
+    if (take('(')) {
+      value = sum()
+      if (!take(')')) throw new Error('Chiudi la parentesi')
+    } else {
+      const match = source.slice(index).match(/^(?:\d+(?:\.\d*)?|\.\d+)/)
+      if (!match) throw new Error('Espressione non valida')
+      index += match[0].length
+      value = Number(match[0])
+    }
+    while (take('%')) value /= 100
+    return value
+  }
+
+  function unary() {
+    if (take('+')) return unary()
+    if (take('-')) return -unary()
+    return primary()
+  }
+
+  function product() {
+    let value = unary()
+    while (index < source.length) {
+      if (take('*')) {
+        value *= unary()
+      } else if (take('/')) {
+        const divisor = unary()
+        if (divisor === 0) throw new Error('Divisione per zero')
+        value /= divisor
+      } else break
+    }
+    return value
+  }
+
+  function sum() {
+    let value = product()
+    while (index < source.length) {
+      if (take('+')) value += product()
+      else if (take('-')) value -= product()
+      else break
+    }
+    return value
+  }
+
+  const result = sum()
+  if (index !== source.length) throw new Error('Espressione non valida')
+  if (!Number.isFinite(result) || Math.abs(result) > 1e15) {
+    throw new Error('Risultato fuori limite')
+  }
+  return Number(result.toPrecision(14)).toLocaleString('it-IT', {
+    useGrouping: false, maximumFractionDigits: 12,
+  })
+}
+
+const calculatorStyles = `
+  .nova-calc-launcher, .nova-calc-panel, .nova-calc-panel * {
+    box-sizing: border-box;
+  }
+  .nova-calc-launcher {
+    position: fixed; right: 20px; bottom: 20px; z-index: 1000;
+    display: flex; align-items: center; gap: 9px;
+    width: auto; margin: 0; min-height: 46px; padding: 11px 16px;
+    border: 1px solid #334964; border-radius: 12px;
+    background: #17283e; color: #fff;
+    box-shadow: 0 6px 22px rgba(10, 23, 40, .24);
+    font-family: inherit; font-size: 13px; font-weight: 600; line-height: 1.3;
+    letter-spacing: 0; cursor: pointer;
+  }
+  .nova-calc-launcher:hover { background: #25415f; }
+  .nova-calc-panel {
+    position: fixed; right: 20px; bottom: 20px; z-index: 1001;
+    width: min(310px, calc(100vw - 24px));
+    max-height: calc(100vh - 40px); max-height: calc(100dvh - 40px); overflow-y: auto;
+    border: 1px solid #41536a; border-radius: 16px;
+    background: #17283e; color: #f5f8fc; text-align: left;
+    box-shadow: 0 16px 48px rgba(8, 18, 30, .32);
+  }
+  .nova-calc-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; }
+  .nova-calc-drag {
+    display: flex; align-items: center; gap: 8px; flex: 1; min-height: 34px;
+    cursor: move; touch-action: none; user-select: none; font-size: 14px; font-weight: 700;
+  }
+  .nova-calc-drag small { color: #a4b8ce; font-size: 10px; font-weight: 400; }
+  .nova-calc-panel button {
+    display: flex; align-items: center; justify-content: center;
+    width: auto; min-width: 0; margin: 0; padding: 0;
+    border: 1px solid #3c516a; border-radius: 8px;
+    background: #263b52; color: #f5f8fc;
+    font-family: inherit; font-size: 16px; font-weight: 600;
+    letter-spacing: 0; line-height: 1; cursor: pointer;
+  }
+  .nova-calc-panel button:hover { background: #39536d; }
+  .nova-calc-panel button:focus-visible, .nova-calc-launcher:focus-visible,
+  .nova-calc-panel input:focus-visible { outline: 2px solid #83b9fc; outline-offset: 2px; }
+  .nova-calc-panel .nova-calc-close {
+    width: 34px; height: 34px; background: transparent; border-color: transparent; font-size: 23px;
+  }
+  .nova-calc-body { padding: 0 12px 12px; }
+  .nova-calc-display {
+    background: #0e1b2b; border: 1px solid #3c516a; border-radius: 10px;
+    padding: 10px 12px; margin-bottom: 10px;
+  }
+  .nova-calc-history { display: block; min-height: 16px; text-align: right; color: #a4b8ce; font-size: 12px; overflow-wrap: anywhere; }
+  .nova-calc-panel .nova-calc-input {
+    display: block; width: 100%; min-width: 0; height: 44px; margin: 0; padding: 0;
+    color: #fff; background: transparent; border: 0; border-radius: 0;
+    text-align: right; font: 600 24px/1.3 ui-monospace, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+  .nova-calc-error { display: block; margin-top: 5px; font-size: 12px; color: #ffb8ad; }
+  .nova-calc-keys { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .nova-calc-keys button { min-height: 39px; }
+  .nova-calc-keys .nova-calc-op { background: #344b65; color: #c9e2ff; }
+  .nova-calc-keys .nova-calc-clear { color: #ffd2cd; }
+  .nova-calc-keys .nova-calc-equals { background: #2563a9; border-color: #4a87c9; }
+  .nova-calc-keys .nova-calc-equals:hover { background: #3279c2; }
+  .nova-calc-note { display: block; margin-top: 10px; color: #b7c8db; font-size: 11px; line-height: 1.4; }
+  @media (max-width: 600px) {
+    .nova-calc-launcher, .nova-calc-panel { right: 12px; bottom: 12px; }
+  }
+`
+
+function CalculatorIcon() {
+  return (
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="5" y="2.5" width="14" height="19" rx="2" />
+      <path d="M8 6.5h8M8 11h1m3 0h1m3 0h.1M8 14.5h1m3 0h1m3 0h.1M8 18h1m3 0h1m3 0h.1" />
+    </svg>
+  )
+}
+
+function Calculator() {
+  const [open, setOpen] = useState(false)
+  const [expression, setExpression] = useState('')
+  const [history, setHistory] = useState('')
+  const [error, setError] = useState('')
+  const [solved, setSolved] = useState(false)
+  const [position, setPosition] = useState(null)
+  const panelRef = useRef(null)
+  const dragRef = useRef(null)
+  const inputRef = useRef(null)
+  const launcherRef = useRef(null)
+  const hasOpened = useRef(false)
+
+  useEffect(() => {
+    if (open) {
+      hasOpened.current = true
+      inputRef.current?.focus()
+    } else if (hasOpened.current) launcherRef.current?.focus()
+  }, [open])
+
+  useEffect(() => {
+    const resetPosition = () => setPosition(null)
+    window.addEventListener('resize', resetPosition)
+    return () => window.removeEventListener('resize', resetPosition)
+  }, [])
+
+  function closeCalculator() {
+    setOpen(false)
+  }
+
+  function solve() {
+    if (!expression.trim()) return
+    try {
+      const result = calculateExpression(expression)
+      setHistory(`${expression} =`)
+      setExpression(result)
+      setError('')
+      setSolved(true)
+    } catch (problem) {
+      setError(problem.message)
+      setSolved(false)
+    }
+  }
+
+  function press(key) {
+    if (key === '=') { solve(); return }
+    setError('')
+    if (key === 'AC') {
+      setExpression(''); setHistory(''); setSolved(false); return
+    }
+    if (key === '⌫') {
+      setExpression(previous => previous.slice(0, -1))
+      setSolved(false); return
+    }
+    const startNew = solved && /^[0-9,(]$/.test(key)
+    setExpression(previous => (startNew ? key : previous + key).slice(0, 160))
+    if (startNew) setHistory('')
+    setSolved(false)
+  }
+
+  function startDrag(event) {
+    if (event.button !== 0 || !panelRef.current) return
+    const bounds = panelRef.current.getBoundingClientRect()
+    dragRef.current = {
+      pointerId: event.pointerId,
+      dx: event.clientX - bounds.left,
+      dy: event.clientY - bounds.top,
+    }
+    event.currentTarget.setPointerCapture(event.pointerId)
+  }
+
+  function moveDrag(event) {
+    const drag = dragRef.current
+    if (!drag || drag.pointerId !== event.pointerId || !panelRef.current) return
+    const { width, height } = panelRef.current.getBoundingClientRect()
+    setPosition({
+      left: Math.max(0, Math.min(window.innerWidth - width, event.clientX - drag.dx)),
+      top: Math.max(0, Math.min(window.innerHeight - height, event.clientY - drag.dy)),
+    })
+  }
+
+  function endDrag(event) {
+    if (dragRef.current?.pointerId !== event.pointerId) return
+    dragRef.current = null
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    }
+  }
+
+  const keys = [
+    ['AC', 'Cancella tutto', 'nova-calc-clear'], ['(', 'Parentesi aperta', 'nova-calc-op'], [')', 'Parentesi chiusa', 'nova-calc-op'], ['⌫', 'Cancella ultima cifra', 'nova-calc-clear'],
+    ['7'], ['8'], ['9'], ['÷', 'Diviso', 'nova-calc-op'],
+    ['4'], ['5'], ['6'], ['×', 'Per', 'nova-calc-op'],
+    ['1'], ['2'], ['3'], ['−', 'Meno', 'nova-calc-op'],
+    ['0'], [',', 'Virgola'], ['%', 'Percentuale', 'nova-calc-op'], ['+', 'Più', 'nova-calc-op'],
+  ]
+
+  return (
+    <>
+      <style>{calculatorStyles}</style>
+      {!open ? (
+        <button type="button" className="nova-calc-launcher" ref={launcherRef} aria-expanded={false} onClick={() => setOpen(true)}>
+          <CalculatorIcon /> Calcolatrice
+        </button>
+      ) : (
+        <aside
+          className="nova-calc-panel"
+          aria-label="Calcolatrice"
+          ref={panelRef}
+          style={position ? { left: position.left, top: position.top, right: 'auto', bottom: 'auto' } : undefined}
+          onKeyDown={event => {
+            if (event.key === 'Escape') { event.preventDefault(); closeCalculator() }
+          }}
+        >
+          <div className="nova-calc-head">
+            <div className="nova-calc-drag" onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag} onLostPointerCapture={() => { dragRef.current = null }}>
+              <CalculatorIcon />
+              <div>Calcolatrice <small>· trascina</small></div>
+            </div>
+            <button type="button" className="nova-calc-close" aria-label="Chiudi calcolatrice" onClick={closeCalculator}>×</button>
+          </div>
+          <div className="nova-calc-body">
+            <div className="nova-calc-display">
+              <span className="nova-calc-history">{history || ' '}</span>
+              <input
+                ref={inputRef}
+                className="nova-calc-input"
+                aria-label="Espressione della calcolatrice"
+                type="text" inputMode="decimal" autoComplete="off" spellCheck={false}
+                maxLength={160} placeholder="0" value={expression}
+                onChange={event => {
+                  setExpression(event.target.value)
+                  setError(''); setSolved(false)
+                }}
+                onKeyDown={event => {
+                  if (event.key === 'Enter' || event.key === '=') {
+                    event.preventDefault(); solve()
+                  }
+                }}
+              />
+              {error && <span className="nova-calc-error" role="alert">{error}</span>}
+            </div>
+            <div className="nova-calc-keys">
+              {keys.map(([key, label, className]) => (
+                <button key={key} type="button" className={className || ''} aria-label={label || key} onClick={() => press(key)}>{key}</button>
+              ))}
+              <button type="button" className="nova-calc-equals" style={{ gridColumn: '1 / -1' }} aria-label="Calcola risultato" onClick={() => press('=')}>=</button>
+            </div>
+            <span className="nova-calc-note">% significa diviso per 100. Puoi usare anche la tastiera.</span>
+          </div>
+        </aside>
+      )}
+    </>
+  )
+}
+
 function App() {
   const [student, setStudent] = usePersistentState('nova-tech-student', {
     name: '',
@@ -312,6 +794,20 @@ function App() {
     false
   )
 
+  // Missione 3: le tre registrazioni e i relativi esiti restano salvati.
+  const [mission3Completed, setMission3Completed] = usePersistentState(
+    'nova-tech-mission3-completed', false
+  )
+  const [entry24, setEntry24] = usePersistentState('nova-tech-entry-24', makeRows(3))
+  const [entry25, setEntry25] = usePersistentState('nova-tech-entry-25', makeRows(3))
+  const [entry28, setEntry28] = usePersistentState('nova-tech-entry-28', makeRows(2))
+  const [feedback24, setFeedback24] = usePersistentState('nova-tech-feedback-24', '')
+  const [feedback25, setFeedback25] = usePersistentState('nova-tech-feedback-25', '')
+  const [feedback28, setFeedback28] = usePersistentState('nova-tech-feedback-28', '')
+  const [success24, setSuccess24] = usePersistentState('nova-tech-success-24', false)
+  const [success25, setSuccess25] = usePersistentState('nova-tech-success-25', false)
+  const [success28, setSuccess28] = usePersistentState('nova-tech-success-28', false)
+
   function checkEntry(entries, expected, setFeedback, setSuccess, message) {
     const filled = entries.filter(row =>
       row.account || row.debit || row.credit
@@ -335,17 +831,18 @@ function App() {
         'La registrazione non è ancora corretta. Controlla i conti, gli importi e la collocazione in Dare e Avere.'
       )
     }
+    return valid
   }
 
   function checkEntry15() {
     checkEntry(
       entry15,
       [
-        { account: 'Cassa', debit: 25000, credit: 0 },
+        { account: 'Denaro in cassa', debit: 25000, credit: 0 },
         { account: 'Assegni bancari', debit: 45000, credit: 0 },
         { account: 'Mobili e arredi', debit: 12000, credit: 0 },
         { account: 'Attrezzature informatiche', debit: 8000, credit: 0 },
-        { account: 'Capitale netto', debit: 0, credit: 90000 },
+        { account: 'Patrimonio netto', debit: 0, credit: 90000 },
       ],
       setFeedback15,
       setSuccess15,
@@ -389,7 +886,7 @@ function App() {
       entry20,
       [
         { account: 'Merci c/acquisti', debit: 14000, credit: 0 },
-        { account: 'Trasporti su acquisti', debit: 400, credit: 0 },
+        { account: 'Spese di trasporto', debit: 400, credit: 0 },
         { account: 'IVA ns/credito', debit: 3168, credit: 0 },
         { account: 'Debiti v/fornitori', debit: 0, credit: 17568 },
       ],
@@ -403,7 +900,7 @@ function App() {
     checkEntry(
       entry22Invoice,
       [
-        { account: 'Materiale di consumo c/acquisti', debit: 600, credit: 0 },
+        { account: 'Materiali di consumo c/acquisti', debit: 600, credit: 0 },
         { account: 'IVA ns/credito', debit: 132, credit: 0 },
         { account: 'Debiti v/fornitori', debit: 0, credit: 732 },
       ],
@@ -418,7 +915,7 @@ function App() {
       entry22Payment,
       [
         { account: 'Debiti v/fornitori', debit: 732, credit: 0 },
-        { account: 'Cassa', debit: 0, credit: 732 },
+        { account: 'Denaro in cassa', debit: 0, credit: 732 },
       ],
       setFeedback22Payment,
       setSuccess22Payment,
@@ -432,7 +929,7 @@ function App() {
       filled.length === 2 &&
       [
         { account: 'Debiti v/fornitori', debit: 732, credit: 0 },
-        { account: 'Cassa', debit: 0, credit: 732 },
+        { account: 'Denaro in cassa', debit: 0, credit: 732 },
       ].every(item =>
         filled.some(row =>
           row.account === item.account &&
@@ -444,7 +941,49 @@ function App() {
     if (valid) setMission2Completed(true)
   }
 
-  const completedCount = Number(completed) + Number(mission2Completed)
+  function checkEntry24() {
+    checkEntry(
+      entry24,
+      [
+        { account: 'Debiti v/fornitori', debit: 2440, credit: 0 },
+        { account: 'Resi su acquisti', debit: 0, credit: 2000 },
+        { account: 'IVA ns/credito', debit: 0, credit: 440 },
+      ],
+      setFeedback24,
+      setSuccess24,
+      'Ben fatto! Hai registrato correttamente la nota di credito relativa al reso.'
+    )
+  }
+
+  function checkEntry25() {
+    checkEntry(
+      entry25,
+      [
+        { account: 'Debiti v/fornitori', debit: 366, credit: 0 },
+        { account: 'Ribassi e abbuoni attivi', debit: 0, credit: 300 },
+        { account: 'IVA ns/credito', debit: 0, credit: 66 },
+      ],
+      setFeedback25,
+      setSuccess25,
+      'Ottimo! Hai rilevato correttamente la riduzione del costo e del debito.'
+    )
+  }
+
+  function checkEntry28() {
+    const valid = checkEntry(
+      entry28,
+      [
+        { account: 'Debiti v/fornitori', debit: 14762, credit: 0 },
+        { account: 'Banca c/c', debit: 0, credit: 14762 },
+      ],
+      setFeedback28,
+      setSuccess28,
+      'Perfetto! Il debito residuo verso il fornitore è stato saldato correttamente.'
+    )
+    if (valid && success24 && success25) setMission3Completed(true)
+  }
+
+  const completedCount = Number(completed) + Number(mission2Completed) + Number(mission3Completed)
 
   const document15 = (
     <DocumentCard
@@ -506,6 +1045,54 @@ function App() {
         { label: 'Materiale di consumo', value: '€ 600,00' },
         { label: 'IVA 22%', value: '€ 132,00' },
         { label: 'Totale fattura', value: '€ 732,00', total: true },
+      ]}
+    />
+  )
+
+  const document24 = (
+    <DocumentCard
+      date="24 SETTEMBRE"
+      label="NOTA DI CREDITO RICEVUTA"
+      title="Reso di merci difettose"
+      description="Una parte delle merci acquistate il 20 settembre risulta inutilizzabile. NOVA TECH restituisce merci per € 2.000. Il fornitore emette una nota di credito con IVA al 22%. La fattura originaria non è ancora stata pagata."
+      number="005"
+      rows={[
+        { label: 'Riferimento', value: 'Fattura del 20/09' },
+        { label: 'Merci restituite', value: '€ 2.000,00' },
+        { label: 'IVA 22%', value: '€ 440,00' },
+        { label: 'Totale nota di credito', value: '€ 2.440,00', total: true },
+      ]}
+    />
+  )
+
+  const document25 = (
+    <DocumentCard
+      date="25 SETTEMBRE"
+      label="NOTA DI CREDITO RICEVUTA"
+      title="Abbuono sulle merci trattenute"
+      description="Alcune delle merci non restituite presentano lievi difetti, ma possono essere utilizzate. NOVA TECH decide di conservarle. Il fornitore concede un abbuono di € 300, oltre IVA al 22%, ed emette una seconda nota di credito."
+      number="006"
+      rows={[
+        { label: 'Riferimento', value: 'Fattura del 20/09' },
+        { label: 'Abbuono concesso', value: '€ 300,00' },
+        { label: 'IVA 22%', value: '€ 66,00' },
+        { label: 'Totale nota di credito', value: '€ 366,00', total: true },
+      ]}
+    />
+  )
+
+  const document28 = (
+    <DocumentCard
+      date="28 SETTEMBRE"
+      label="OPERAZIONE BANCARIA"
+      title="Saldo del debito verso il fornitore"
+      description="NOVA TECH dispone un bonifico bancario per saldare il debito residuo relativo alla fattura del 20 settembre, tenendo conto delle due note di credito ricevute. Non sono previste commissioni bancarie."
+      number="007"
+      rows={[
+        { label: 'Fattura del 20/09', value: '€ 17.568,00' },
+        { label: 'Nota di credito del 24/09', value: '− € 2.440,00' },
+        { label: 'Nota di credito del 25/09', value: '− € 366,00' },
+        { label: 'Modalità di pagamento', value: 'Bonifico bancario' },
       ]}
     />
   )
@@ -617,11 +1204,13 @@ function App() {
               {missions.map(mission => {
                 const isCompleted =
                   mission.id === 1 ? completed :
-                  mission.id === 2 ? mission2Completed : false
+                  mission.id === 2 ? mission2Completed :
+                  mission.id === 3 ? mission3Completed : false
 
                 const isAvailable =
                   mission.id === 1 ||
-                  (mission.id === 2 && completed)
+                  (mission.id === 2 && completed) ||
+                  (mission.id === 3 && mission2Completed)
 
                 return (
                   <article
@@ -673,7 +1262,7 @@ function App() {
               <TaskCard
                 title="Registra la costituzione"
                 description="Devi registrare l'apporto iniziale del titolare. Individua i valori conferiti e il conto che rappresenta il capitale di proprietà."
-                hint="I beni e i valori conferiti si registrano in Dare. Il capitale netto si registra in Avere."
+                hint="I beni e i valori conferiti si registrano in Dare. Il patrimonio netto si registra in Avere."
                 buttonText="INIZIA LA REGISTRAZIONE"
                 onClick={() => setStep(1)}
               />
@@ -811,7 +1400,7 @@ function App() {
               <TaskCard
                 title="Registra il pagamento"
                 description="La fattura è stata registrata. Ora NOVA TECH salda immediatamente il debito verso il fornitore pagando in contanti."
-                hint="Il debito verso il fornitore diminuisce e si registra in Dare. La cassa diminuisce e si registra in Avere."
+                hint="Il debito verso il fornitore diminuisce e si registra in Dare. Il denaro in cassa diminuisce e si registra in Avere."
                 buttonText="REGISTRA IL PAGAMENTO"
                 onClick={() => setStep(5)}
               />
@@ -851,8 +1440,121 @@ function App() {
                 </p>
                 <p>
                   22 settembre – pagamento: debiti v/fornitori in Dare
-                  € 732 e Cassa in Avere € 732.
+                  € 732 e Denaro in cassa in Avere € 732.
                 </p>
+              </div>
+              <button
+                className="primary-button"
+                onClick={() => {
+                  setStep(0)
+                  setActiveMission(0)
+                }}
+              >
+                TORNA ALLE MISSIONI →
+              </button>
+            </section>
+          )}
+        </main>
+      ) : activeMission === 3 && mission2Completed ? (
+        <main className="mission-page">
+          <button className="back-button" onClick={() => setActiveMission(0)}>
+            ← TORNA ALLE MISSIONI
+          </button>
+
+          <div className="mission-header">
+            <span className="eyebrow">MISSIONE 03 · NOVA TECH</span>
+            <h1>Gestire gli imprevisti</h1>
+            <p>Gestisci le rettifiche degli acquisti e salda correttamente il debito residuo verso il fornitore.</p>
+          </div>
+
+          {step === 0 && (
+            <section className="mission-content">
+              {document24}
+              <TaskCard
+                title="Registra il reso di merci"
+                description="Esamina la nota di credito ricevuta dal fornitore e registra la rettifica dell'acquisto del 20 settembre."
+                hint="La nota di credito riduce il debito verso il fornitore, il costo delle merci acquistate e l'IVA a credito."
+                buttonText="INIZIA LA REGISTRAZIONE"
+                onClick={() => setStep(1)}
+              />
+            </section>
+          )}
+
+          {step === 1 && (
+            <JournalEditor
+              date="24 SETTEMBRE"
+              document={document24}
+              entries={entry24}
+              setEntries={setEntry24}
+              onCheck={checkEntry24}
+              feedback={feedback24}
+              success={success24}
+              onContinue={() => setStep(2)}
+            />
+          )}
+
+          {step === 2 && (
+            <section className="mission-content">
+              {document25}
+              <TaskCard
+                title="Registra l'abbuono"
+                description="Le merci rimangono in azienda, ma il fornitore concede una riduzione del prezzo. Registra la seconda nota di credito."
+                hint="Un abbuono ottenuto dal fornitore è una rettifica del costo d'acquisto. Ricorda di rettificare anche l'IVA."
+                buttonText="REGISTRA L'ABBUONO"
+                onClick={() => setStep(3)}
+              />
+            </section>
+          )}
+
+          {step === 3 && (
+            <JournalEditor
+              date="25 SETTEMBRE"
+              document={document25}
+              entries={entry25}
+              setEntries={setEntry25}
+              onCheck={checkEntry25}
+              feedback={feedback25}
+              success={success25}
+              onContinue={() => setStep(4)}
+            />
+          )}
+
+          {step === 4 && (
+            <section className="mission-content">
+              {document28}
+              <TaskCard
+                title="Calcola e salda il debito residuo"
+                description="Calcola quanto NOVA TECH deve ancora pagare per la fattura del 20 settembre e registra il bonifico bancario."
+                hint="Sottrai dal totale della fattura il totale di entrambe le note di credito. Il pagamento estingue il debito residuo."
+                buttonText="REGISTRA IL PAGAMENTO"
+                onClick={() => setStep(5)}
+              />
+            </section>
+          )}
+
+          {step === 5 && (
+            <JournalEditor
+              date="28 SETTEMBRE"
+              document={document28}
+              entries={entry28}
+              setEntries={setEntry28}
+              onCheck={checkEntry28}
+              feedback={feedback28}
+              success={success28}
+              onContinue={() => setStep(6)}
+            />
+          )}
+
+          {step === 6 && (
+            <section className="entry-card">
+              <span className="eyebrow">MISSIONE COMPLETATA</span>
+              <h2>Imprevisti superati!</h2>
+              <p>Hai gestito le rettifiche degli acquisti e saldato il debito residuo. La contabilità di NOVA TECH è aggiornata.</p>
+              <div className="hint">
+                <strong>Riepilogo delle registrazioni</strong>
+                <p>24 settembre: reso di merci € 2.000, IVA € 440, riduzione del debito € 2.440.</p>
+                <p>25 settembre: abbuono € 300, IVA € 66, riduzione del debito € 366.</p>
+                <p>28 settembre: saldo con bonifico bancario del debito residuo di € 14.762.</p>
               </div>
               <button
                 className="primary-button"
@@ -877,6 +1579,8 @@ function App() {
           </div>
         </main>
       )}
+
+      {started && activeMission > 0 && activeMission <= 3 && <Calculator />}
 
       <footer>
         NOVA TECH <span>·</span> LABORATORIO DI ECONOMIA AZIENDALE
