@@ -107,11 +107,12 @@ const normalizeAccount = value => String(value ?? '')
   .toLocaleLowerCase('it-IT')
   .trim()
 
-function AccountPicker({ value, onChange, rowNumber, disabled = false }) {
+function AccountPicker({ value, onChange, rowNumber, disabled = false, onAccountEnter }) {
   const listId = useId()
   const inputRef = useRef(null)
   const optionRefs = useRef([])
   const listRef = useRef(null)
+  const skipNormalizeOnBlur = useRef(false)
   const [open, setOpen] = useState(false)
   const [activeIndex, setActiveIndex] = useState(-1)
   const [menuPosition, setMenuPosition] = useState(null)
@@ -212,12 +213,13 @@ function AccountPicker({ value, onChange, rowNumber, disabled = false }) {
     const exact = sortedAccounts.find(account =>
       normalizeAccount(account) === normalizeAccount(value)
     )
-    if (exact && exact !== value) onChange(exact)
+    if (!skipNormalizeOnBlur.current && exact && exact !== value) onChange(exact)
     setOpen(false)
     setActiveIndex(-1)
   }
 
   function handleKeyDown(event) {
+    if (event.nativeEvent?.isComposing) return
     if (event.key === 'Escape') {
       setOpen(false)
       setActiveIndex(-1)
@@ -237,12 +239,27 @@ function AccountPicker({ value, onChange, rowNumber, disabled = false }) {
       })
       return
     }
-    if (event.key === 'Enter' && open) {
+    if (event.key === 'Enter') {
       event.preventDefault()
-      if (activeIndex >= 0 && matches[activeIndex]) {
-        choose(matches[activeIndex])
-      } else if (matches.length === 1) {
-        choose(matches[0])
+      const exact = sortedAccounts.find(account =>
+        normalizeAccount(account) === normalizeAccount(value)
+      )
+      const selected = open && activeIndex >= 0 && matches[activeIndex]
+        ? matches[activeIndex]
+        : exact ?? (open && matches.length === 1 ? matches[0] : null)
+
+      if (selected) {
+        choose(selected)
+        // Il cambio di focus provoca il blur: non ripristinare il testo precedente.
+        skipNormalizeOnBlur.current = true
+        try {
+          onAccountEnter?.()
+        } finally {
+          skipNormalizeOnBlur.current = false
+        }
+      } else {
+        // Con una ricerca ambigua, lascia scegliere il conto con le frecce.
+        setOpen(true)
       }
     }
   }
@@ -367,6 +384,26 @@ function JournalEditor({
   lockCompleted = false,
 }) {
   const locked = lockCompleted && success
+  const rowRefs = useRef([])
+  const checkButtonRef = useRef(null)
+  const continueButtonRef = useRef(null)
+
+  function focusDebit(index) {
+    rowRefs.current[index]?.querySelector('input[type="number"]')?.focus()
+  }
+
+  function handleAmountKeyDown(event, index) {
+    if (event.key !== 'Enter' || event.nativeEvent?.isComposing || locked) return
+    event.preventDefault()
+    if (index + 1 < entries.length) {
+      rowRefs.current[index + 1]?.querySelector('input[role="combobox"]')?.focus()
+    } else {
+      // Non inviare automaticamente: porta il focus al pulsante appropriato.
+      const button = success ? continueButtonRef.current : checkButtonRef.current
+      button?.focus()
+    }
+  }
+
   function updateRow(index, field, value) {
     if (locked) return
     setEntries(previous =>
@@ -394,6 +431,10 @@ function JournalEditor({
           Per ogni riga digita il nome del conto, selezionalo dall'elenco
           e inserisci l'importo in Dare oppure in Avere.
         </p>
+        <p style={{ fontSize: '13px', marginTop: '0' }}>
+          Tab: passa alla casella successiva. Invio: conferma il conto e passa
+          in Dare; dopo un importo, vai al conto della riga successiva.
+        </p>
 
         <div className="journal">
           <div className="journal-head">
@@ -403,12 +444,15 @@ function JournalEditor({
           </div>
 
           {entries.map((row, index) => (
-            <div className="journal-row" key={index}>
+            <div className="journal-row" key={index}
+              ref={element => { rowRefs.current[index] = element }}
+            >
               <AccountPicker
                 value={row.account}
                 onChange={value => updateRow(index, 'account', value)}
                 rowNumber={index + 1}
                 disabled={locked}
+                onAccountEnter={() => focusDebit(index)}
               />
 
               <input
@@ -418,6 +462,7 @@ function JournalEditor({
                 value={row.debit}
                 disabled={locked}
                 onChange={e => updateRow(index, 'debit', e.target.value)}
+                onKeyDown={event => handleAmountKeyDown(event, index)}
                 aria-label={`Dare riga ${index + 1}`}
                 style={{
                   width: '100%',
@@ -435,6 +480,7 @@ function JournalEditor({
                 value={row.credit}
                 disabled={locked}
                 onChange={e => updateRow(index, 'credit', e.target.value)}
+                onKeyDown={event => handleAmountKeyDown(event, index)}
                 aria-label={`Avere riga ${index + 1}`}
                 style={{
                   width: '100%',
@@ -474,6 +520,7 @@ function JournalEditor({
 
         <button
           className="primary-button"
+          ref={checkButtonRef}
           onClick={onCheck}
           disabled={success}
         >
@@ -489,6 +536,7 @@ function JournalEditor({
         {success && (
           <button
             className="primary-button"
+            ref={continueButtonRef}
             onClick={onContinue}
             style={{ marginTop: '16px' }}
           >
