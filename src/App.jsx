@@ -381,7 +381,7 @@ function JournalEditor({
   success,
   onContinue,
   document,
-  lockCompleted = false,
+  lockCompleted = true,
 }) {
   const locked = lockCompleted && success
   const rowRefs = useRef([])
@@ -991,17 +991,17 @@ function advancedEntryIsCorrect(entries, expected) {
   ))
 }
 
-function AdvancedMission({ id, step, setStep, onExit, onComplete }) {
+function initialAdvancedRecords(id) {
+  return advancedMissions[id].operations.map(operation => ({
+    entries: makeRows(id === 5 ? 5 : operation.expected.length),
+    feedback: '', success: false,
+  }))
+}
+
+function AdvancedMission({ id, step, setStep, onExit, onComplete, records, setRecords, finalDocuments }) {
   const mission = advancedMissions[id]
   const operations = mission.operations
   const total = operations.length
-  const [records, setRecords] = usePersistentState(`nova-tech-mission-${id}-records`,
-    operations.map(operation => ({
-      entries: makeRows(id === 5 ? 5 : operation.expected.length),
-      feedback: '',
-      success: false,
-    }))
-  )
   const completedOperations = records.filter(record => record.success).length
   const index = Math.floor(step / 2)
   const finished = step >= total * 2 && completedOperations === total
@@ -1055,6 +1055,7 @@ function AdvancedMission({ id, step, setStep, onExit, onComplete }) {
         </p>
       </div>
       {finished ? (
+        <>
         <section className="entry-card">
           <span className="eyebrow">{id === 5 ? 'PERCORSO COMPLETATO' : 'MISSIONE COMPLETATA'}</span>
           <h2>{mission.finishTitle}</h2>
@@ -1066,6 +1067,8 @@ function AdvancedMission({ id, step, setStep, onExit, onComplete }) {
           {id === 5 && <p><strong>5 / 5 missioni completate · 500 punti</strong></p>}
           <button className="primary-button" onClick={onExit}>TORNA ALLE MISSIONI →</button>
         </section>
+        {id === 5 && finalDocuments}
+        </>
       ) : operation && record && (
         step % 2 === 0 ? (
           <section className="mission-content" key={operation.number}>
@@ -1080,6 +1083,397 @@ function AdvancedMission({ id, step, setStep, onExit, onComplete }) {
         )
       )}
     </main>
+  )
+}
+
+const baseExpected = {
+  '15': [
+        { account: 'Denaro in cassa', debit: 25000, credit: 0 },
+        { account: 'Assegni bancari', debit: 45000, credit: 0 },
+        { account: 'Mobili e arredi', debit: 12000, credit: 0 },
+        { account: 'Attrezzature informatiche', debit: 8000, credit: 0 },
+        { account: 'Patrimonio netto', debit: 0, credit: 90000 },
+      ],
+  '16': [
+        { account: 'Banca c/c', debit: 45000, credit: 0 },
+        { account: 'Assegni bancari', debit: 0, credit: 45000 },
+      ],
+  '20': [
+        { account: 'Merci c/acquisti', debit: 14000, credit: 0 },
+        { account: 'Spese di trasporto', debit: 400, credit: 0 },
+        { account: 'IVA ns/credito', debit: 3168, credit: 0 },
+        { account: 'Debiti v/fornitori', debit: 0, credit: 17568 },
+      ],
+  '22Invoice': [
+        { account: 'Materiali di consumo c/acquisti', debit: 600, credit: 0 },
+        { account: 'IVA ns/credito', debit: 132, credit: 0 },
+        { account: 'Debiti v/fornitori', debit: 0, credit: 732 },
+      ],
+  '22Payment': [
+        { account: 'Debiti v/fornitori', debit: 732, credit: 0 },
+        { account: 'Denaro in cassa', debit: 0, credit: 732 },
+      ],
+  '24': [
+        { account: 'Debiti v/fornitori', debit: 2440, credit: 0 },
+        { account: 'Resi su acquisti', debit: 0, credit: 2000 },
+        { account: 'IVA ns/credito', debit: 0, credit: 440 },
+      ],
+  '25': [
+        { account: 'Debiti v/fornitori', debit: 366, credit: 0 },
+        { account: 'Ribassi e abbuoni attivi', debit: 0, credit: 300 },
+        { account: 'IVA ns/credito', debit: 0, credit: 66 },
+      ],
+  '28': [
+        { account: 'Debiti v/fornitori', debit: 14762, credit: 0 },
+        { account: 'Banca c/c', debit: 0, credit: 14762 },
+      ],
+}
+
+// Documenti finali: generati nel browser, senza servizi esterni o librerie aggiuntive.
+const PDF_INK = '#17283e'
+const PDF_MUTED = '#526579'
+const PDF_ACCENT = '#23639a'
+const PDF_GOLD = '#c59a50'
+const PDF_LIGHT = '#eef4f9'
+const PDF_LINE = '#d6e0e9'
+const pdfEuro = n => Number(n || 0).toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const pdfDate = () => new Date().toLocaleDateString('it-IT', { timeZone: 'Europe/Rome', day: 'numeric', month: 'long', year: 'numeric' })
+const fullName = student => `${student.name} ${student.surname}`.trim()
+const fileNamePart = student => (fullName(student) + '_' + student.className)
+  .normalize('NFC').replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 100) || 'studente'
+
+function pdfPage(width = 595.28, height = 841.89) {
+  const canvas = document.createElement('canvas')
+  const scale = 2.5
+  canvas.width = Math.round(width * scale)
+  canvas.height = Math.round(height * scale)
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('Canvas non disponibile')
+  ctx.scale(canvas.width / width, canvas.height / height)
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(0, 0, width, height)
+  return { canvas, ctx, width, height }
+}
+function pdfFont(ctx, size, weight = 400) {
+  ctx.font = `${weight} ${size}px Arial, sans-serif`
+}
+function pdfText(ctx, text, x, y, { size = 11, weight = 400, color = PDF_INK, align = 'left' } = {}) {
+  pdfFont(ctx, size, weight)
+  ctx.fillStyle = color
+  ctx.textAlign = align
+  ctx.textBaseline = 'alphabetic'
+  ctx.fillText(String(text ?? ''), x, y)
+}
+function pdfWrap(ctx, text, width, size = 11, weight = 400) {
+  pdfFont(ctx, size, weight)
+  const lines = []
+  for (const paragraph of String(text ?? '').split(/\r?\n/)) {
+    let line = ''
+    for (const word of paragraph.split(/\s+/).filter(Boolean)) {
+      const test = line ? `${line} ${word}` : word
+      if (ctx.measureText(test).width <= width) { line = test; continue }
+      if (line) { lines.push(line); line = '' }
+      if (ctx.measureText(word).width <= width) { line = word; continue }
+      for (const char of word) {
+        if (line && ctx.measureText(line + char).width > width) { lines.push(line); line = '' }
+        line += char
+      }
+    }
+    lines.push(line)
+  }
+  return lines.length ? lines : ['']
+}
+function pdfFit(ctx, text, width, size = 12, weight = 400, min = 8) {
+  while (size > min) {
+    pdfFont(ctx, size, weight)
+    if (ctx.measureText(text).width <= width) break
+    size -= .5
+  }
+  return size
+}
+function pdfEllipsis(ctx, text, width, size = 10, weight = 400) {
+  pdfFont(ctx, size, weight)
+  let value = String(text ?? '')
+  if (ctx.measureText(value).width <= width) return value
+  while (value && ctx.measureText(value + '…').width > width) value = value.slice(0, -1)
+  return value + '…'
+}
+function pdfRect(ctx, x, y, w, h, color) {
+  ctx.fillStyle = color
+  ctx.fillRect(x, y, w, h)
+}
+function pdfRule(ctx, x1, y, x2, color = PDF_LINE) {
+  ctx.strokeStyle = color
+  ctx.lineWidth = .7
+  ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(x2, y); ctx.stroke()
+}
+
+// Incorpora una pagina canvas come JPEG in un PDF standard. Tutto resta sul dispositivo.
+function pagesToPdf(pages) {
+  const encoder = new TextEncoder()
+  const chunks = []
+  const offsets = [0]
+  let length = 0
+  const add = value => {
+    const bytes = typeof value === 'string' ? encoder.encode(value) : value
+    chunks.push(bytes); length += bytes.length
+  }
+  const obj = (id, value) => { offsets[id] = length; add(`${id} 0 obj\n`); add(value); add('\nendobj\n') }
+  const stream = (id, dictionary, bytes) => {
+    offsets[id] = length
+    add(`${id} 0 obj\n<< ${dictionary} /Length ${bytes.length} >>\nstream\n`)
+    add(bytes); add('\nendstream\nendobj\n')
+  }
+  add('%PDF-1.4\n')
+  add(new Uint8Array([37, 226, 227, 207, 211, 10]))
+  obj(1, '<< /Type /Catalog /Pages 2 0 R >>')
+  obj(2, `<< /Type /Pages /Count ${pages.length} /Kids [${pages.map((_, i) => `${3 + 3*i} 0 R`).join(' ')}] >>`)
+  pages.forEach(({ canvas, width, height }, i) => {
+    const pageId = 3 + i * 3, imageId = pageId + 1, contentId = pageId + 2
+    const data = atob(canvas.toDataURL('image/jpeg', 0.94).split(',')[1])
+    const jpeg = Uint8Array.from(data, c => c.charCodeAt(0))
+    obj(pageId, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} ${height}] /Resources << /XObject << /Im0 ${imageId} 0 R >> >> /Contents ${contentId} 0 R >>`)
+    stream(imageId, `/Type /XObject /Subtype /Image /Width ${canvas.width} /Height ${canvas.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode`, jpeg)
+    stream(contentId, '', encoder.encode(`q\n${width} 0 0 ${height} 0 0 cm\n/Im0 Do\nQ\n`))
+  })
+  const start = length
+  add(`xref\n0 ${offsets.length}\n0000000000 65535 f \n`)
+  for (let i = 1; i < offsets.length; i++) add(`${String(offsets[i]).padStart(10, '0')} 00000 n \n`)
+  add(`trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${start}\n%%EOF\n`)
+  return new Blob(chunks, { type: 'application/pdf' })
+}
+function downloadLocalPdf(pages, filename) {
+  const url = URL.createObjectURL(pagesToPdf(pages))
+  const link = document.createElement('a')
+  link.href = url; link.download = filename
+  document.body.appendChild(link); link.click(); link.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 60000)
+}
+
+function certificatePages(student, verifiedCount) {
+  const page = pdfPage(841.89, 595.28)
+  const { ctx, width: w, height: h } = page
+  const navy = '#102941', navyDeep = '#0b2035', gold = '#b58a3d', goldLight = '#e7ca83', cream = '#fffdf8'
+  const serif = 'Georgia, "Times New Roman", serif'
+  function text(value, x, y, {size=12,weight=400,italic=false,color=navy,align='center',family=serif,maxWidth=Infinity}={}) {
+    const valueString = String(value ?? '')
+    const font = n => `${italic?'italic ':''}${weight} ${n}px ${family}`
+    ctx.font=font(size)
+    while(size>9 && ctx.measureText(valueString).width>maxWidth){size-=.5;ctx.font=font(size)}
+    ctx.textAlign=align;ctx.textBaseline='alphabetic';ctx.fillStyle=color
+    if(Number.isFinite(maxWidth))ctx.fillText(valueString,x,y,maxWidth)
+    else ctx.fillText(valueString,x,y)
+  }
+  function polygon(points, fill, stroke, lineWidth=1) {
+    ctx.beginPath();points.forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y));ctx.closePath()
+    if(fill){ctx.fillStyle=fill;ctx.fill()}
+    if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=lineWidth;ctx.stroke()}
+  }
+  function line(x1,y1,x2,y2,color=gold,width=.8) {
+    ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.strokeStyle=color;ctx.lineWidth=width;ctx.stroke()
+  }
+  function plaque(x,y,width,height,fill,outline=gold,cut=12) {
+    polygon([[x+cut,y],[x+width-cut,y],[x+width,y+height/2],[x+width-cut,y+height],[x+cut,y+height],[x,y+height/2]],fill,outline,1.15)
+  }
+  function laurel(x,y,flip=1,scale=1,color=gold) {
+    ctx.save();ctx.translate(x,y);ctx.scale(flip*scale,scale)
+    ctx.strokeStyle=color;ctx.lineWidth=1.1;ctx.beginPath();ctx.moveTo(2,25);ctx.quadraticCurveTo(-11,12,-7,-13);ctx.stroke()
+    for(let i=0;i<6;i++){
+      const yy=19-i*5.7,xx=-2-i*.95
+      for(const side of [-1,1]){
+        ctx.save();ctx.translate(xx,yy);ctx.rotate(side*.76-.28);ctx.fillStyle=color;ctx.beginPath();ctx.ellipse(side*3.1,-3.6,2.1,5,0,0,Math.PI*2);ctx.fill();ctx.restore()
+      }
+    }
+    ctx.restore()
+  }
+  // Fondo avorio, doppia cornice e fasce ornamentali blu/oro.
+  const paper=ctx.createLinearGradient(0,0,w,h)
+  paper.addColorStop(0,'#fffefa');paper.addColorStop(.52,'#fffdf9');paper.addColorStop(1,'#f8f2e7')
+  ctx.fillStyle=paper;ctx.fillRect(0,0,w,h)
+  function corner() {
+    ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(216,0);ctx.bezierCurveTo(141,26,57,79,0,137);ctx.closePath()
+    const g=ctx.createLinearGradient(0,0,188,115);g.addColorStop(0,navyDeep);g.addColorStop(.55,'#1c3c57');g.addColorStop(1,navy)
+    ctx.fillStyle=g;ctx.fill()
+    ctx.beginPath();ctx.moveTo(188,0);ctx.lineTo(217,0);ctx.bezierCurveTo(137,30,57,83,0,137);ctx.lineTo(0,123);ctx.bezierCurveTo(58,67,133,19,188,0);ctx.closePath()
+    const strip=ctx.createLinearGradient(0,0,206,113);strip.addColorStop(0,'#9b6b28');strip.addColorStop(.48,'#eed497');strip.addColorStop(1,'#b4883d');ctx.fillStyle=strip;ctx.fill()
+    ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(88,0);ctx.quadraticCurveTo(42,33,0,65);ctx.closePath();ctx.fillStyle='#10283e';ctx.fill()
+  }
+  corner();ctx.save();ctx.translate(w,h);ctx.rotate(Math.PI);corner();ctx.restore()
+  ctx.strokeStyle=goldLight;ctx.lineWidth=1.7;ctx.strokeRect(13,13,w-26,h-26)
+  ctx.strokeStyle=gold;ctx.lineWidth=.85;ctx.strokeRect(20,20,w-40,h-40)
+  for(const [x,y,sx,sy] of [[13,13,1,1],[w-13,13,-1,1],[13,h-13,1,-1],[w-13,h-13,-1,-1]]){
+    ctx.save();ctx.translate(x,y);ctx.scale(sx,sy);ctx.strokeStyle=goldLight;ctx.lineWidth=1.2;ctx.strokeRect(2,2,7,7);ctx.restore()
+  }
+  // Marchio del progetto e titolo.
+  line(115,66,235,66,gold,.75);line(608,66,726,66,gold,.75)
+  pdfRect(ctx,260,37,48,48,navyDeep);ctx.strokeStyle=gold;ctx.lineWidth=1.5;ctx.strokeRect(260,37,48,48);ctx.strokeStyle=goldLight;ctx.lineWidth=.6;ctx.strokeRect(264,41,40,40)
+  text('N',284,72,{size:35,weight:700,color:cream})
+  line(322,37,322,85,gold,1)
+  text('NOVA TECH',339,59,{size:34,weight:700,align:'left'})
+  text('LABORATORIO DI ECONOMIA AZIENDALE',340,78,{size:10.4,weight:600,align:'left',maxWidth:264})
+  plaque(64,111,w-128,58,navyDeep,gold,24)
+  line(94,116,w-94,116,goldLight,.45);line(94,164,w-94,164,goldLight,.45)
+  laurel(112,139,1,.75,goldLight);laurel(w-112,139,-1,.75,goldLight)
+  text('ATTESTATO DI COMPLETAMENTO',w/2,150,{size:29,weight:700,color:cream,maxWidth:w-270})
+  text('Si attesta il completamento con successo del percorso didattico',w/2,193,{size:16,italic:true,maxWidth:w-130})
+  text('del progetto NOVA TECH.',w/2,213,{size:16,italic:true,weight:700})
+  // Filigrana discreta al centro; tutti i dati personali sono disegnati dinamicamente.
+  ctx.save();ctx.globalAlpha=.13
+  const cx=w/2, cy=288
+  ctx.strokeStyle=gold;ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(cx,cy-50);ctx.lineTo(cx+44,cy-31);ctx.lineTo(cx+39,cy+18);ctx.quadraticCurveTo(cx+32,cy+40,cx,cy+53);ctx.quadraticCurveTo(cx-32,cy+40,cx-39,cy+18);ctx.lineTo(cx-44,cy-31);ctx.closePath();ctx.stroke()
+  text('N',cx,cy+20,{size:65,weight:700,color:gold})
+  laurel(cx-61,cy-4,1,2.1,gold);laurel(cx+61,cy-4,-1,2.1,gold);ctx.restore()
+  const nameX=267,classX=652
+  plaque(nameX-97,235,194,22,'#fffaf0',gold,9)
+  text('NOME E COGNOME',nameX,250,{size:11.5,weight:700})
+  plaque(classX-55,235,110,22,'#fffaf0',gold,9)
+  text('CLASSE',classX,250,{size:11.5,weight:700})
+  text(fullName(student),nameX,294,{size:36,weight:700,italic:true,maxWidth:352})
+  text(student.className,classX,294,{size:31,weight:700,italic:true,maxWidth:200})
+  line(91,307,443,307,gold,.9);line(549,307,755,307,gold,.9)
+  // Due pannelli principali, come nel modello approvato.
+  const panelY=352, panelW=255, panelH=79
+  function metric(x,label,value,kind){
+    const cut=10
+    polygon([[x+cut,panelY],[x+panelW-cut,panelY],[x+panelW,panelY+cut],[x+panelW,panelY+panelH-cut],[x+panelW-cut,panelY+panelH],[x+cut,panelY+panelH],[x,panelY+panelH-cut],[x,panelY+cut]],'#f9f3e7',gold,.9)
+    plaque(x+10,panelY-12,panelW-20,25,navy,gold,11)
+    text(label,x+panelW/2,panelY+5,{size:11.2,weight:700,color:cream,maxWidth:panelW-37})
+    const ix=x+47,iy=panelY+47
+    ctx.save();ctx.strokeStyle=gold;ctx.fillStyle=gold;ctx.lineWidth=2
+    if(kind==='target'){
+      for(const r of [15,10,5]){ctx.beginPath();ctx.arc(ix,iy,r,0,Math.PI*2);ctx.stroke()}
+      line(ix,iy,ix+17,iy-17,gold,2.3);polygon([[ix+18,iy-18],[ix+9,iy-15],[ix+15,iy-9]],gold)
+    }else{
+      ctx.beginPath();ctx.moveTo(ix-11,iy-15);ctx.lineTo(ix+11,iy-15);ctx.lineTo(ix+8,iy-2);ctx.quadraticCurveTo(ix+5,iy+7,ix,iy+8);ctx.quadraticCurveTo(ix-5,iy+7,ix-8,iy-2);ctx.closePath();ctx.fill()
+      ctx.beginPath();ctx.moveTo(ix-11,iy-12);ctx.lineTo(ix-18,iy-12);ctx.quadraticCurveTo(ix-18,iy+1,ix-8,iy+2);ctx.moveTo(ix+11,iy-12);ctx.lineTo(ix+18,iy-12);ctx.quadraticCurveTo(ix+18,iy+1,ix+8,iy+2);ctx.stroke()
+      pdfRect(ctx,ix-2,iy+7,4,9,gold);pdfRect(ctx,ix-10,iy+16,20,3,gold)
+    }
+    ctx.restore();text(value,x+panelW*.64,panelY+60,{size:35,weight:700,italic:true,maxWidth:panelW-90})
+  }
+  metric(153,'MISSIONI COMPLETATE','5 / 5','target');metric(w-153-panelW,'PUNTEGGIO FINALE','500 pt','trophy')
+  line(w/2,355,w/2,426,gold,.8)
+  text(`${verifiedCount} / 17 registrazioni coerenti con la correzione automatica`,w/2,454,{size:11,color:'#526579'})
+  line(106,478,283,478,gold,.75);line(w-283,478,w-106,478,gold,.75)
+  text(`Data di emissione: ${pdfDate()}`,w/2,482,{size:13,italic:true,maxWidth:w-570})
+  // Nessuna firma, nessun nome o riferimento al docente.
+  text('ISIS “V. Fossombroni” · Grosseto',w/2,523,{size:19,weight:700,maxWidth:w-200})
+  text('Percorso didattico completato',w/2,543,{size:12.5,italic:true})
+  text('Attestato generato dalla simulazione, non costituisce un voto o una certificazione ufficiale.',w/2,565,{size:8.6,color:'#526579',maxWidth:w-155})
+  return [page]
+}
+
+function reportPages(student, groups) {
+  const pages = []
+  const w = 595.28, h = 841.89, left = 35, right = w-35, width = right-left
+  let page, ctx, y
+  const total = groups.reduce((s, g) => s+g.operations.length,0)
+  const verified = groups.reduce((s,g)=>s+g.operations.filter(o=>o.verified).length,0)
+  function startPage() {
+    page = pdfPage(w, h); pages.push(page); ctx = page.ctx
+    pdfRect(ctx, 0, 0, w, 72, PDF_INK)
+    pdfRect(ctx, 0, 72, w, 3, PDF_GOLD)
+    pdfText(ctx, 'NOVA TECH', left, 30, { size: 20, weight: 700, color: '#ffffff' })
+    pdfText(ctx, 'REPORT DEL LIBRO GIORNALE', left, 52, { size: 11, weight: 700, color: '#d6e0eb' })
+    pdfText(ctx, pdfDate(), right, 30, { size: 10, color: '#d6e0eb', align: 'right' })
+    pdfText(ctx, '5 missioni • 500 punti', right, 52, { size: 11, color: '#ffffff', align: 'right' })
+    const idText = `${fullName(student)}  |  Classe ${student.className}`
+    const identity = pdfWrap(ctx, idText, width, 11, 700)
+    let top = 96
+    for (const line of identity) { pdfText(ctx, line, left, top, { size: 11, weight: 700 }); top += 14 }
+    pdfText(ctx, `${verified}/${total} scritture coerenti con la correzione automatica`, left, top+2, { size: 9.5, color: PDF_MUTED })
+    y = top+21
+  }
+  function groupHeading(group, continued = false) {
+    pdfRect(ctx, left, y, width, 32, PDF_LIGHT)
+    const heading = `MISSIONE 0${group.id}  |  ${group.title}${continued ? ' (continua)' : ''}`
+    pdfText(ctx, heading, left+10, y+21, { size: pdfFit(ctx, heading, width-20, 13, 700), weight: 700, color: PDF_ACCENT })
+    y += 47
+  }
+  function operationLayout(operation) {
+    const rows = operation.entries.filter(row=>row.account || row.debit || row.credit)
+    const title = `${operation.date} · ${operation.title}`
+    const titleLines = pdfWrap(ctx, title, width, 12, 700)
+    const descLines = pdfWrap(ctx, operation.description || '', width, 10, 400)
+    const accountWidth = 280
+    const rowData = rows.map(row => ({ row, lines: pdfWrap(ctx, row.account || '(conto non inserito)', accountWidth-14, 10) }))
+    const rowHeights = rowData.map(r=>Math.max(20, r.lines.length*12+8))
+    const noRowsHeight = rows.length ? 0 : 20
+    const opHeight = titleLines.length*15+14+descLines.length*12+3+22+rowHeights.reduce((s,n)=>s+n,0)+noRowsHeight+39
+    return { rows, titleLines, descLines, accountWidth, rowData, rowHeights, opHeight }
+  }
+  function drawOperation(operation, group) {
+    const { rows, titleLines, descLines, accountWidth, rowData, rowHeights, opHeight } = operationLayout(operation)
+    if (y + opHeight > h-47) { startPage(); groupHeading(group,true) }
+    for (const line of titleLines) { pdfText(ctx,line,left,y,{size:12,weight:700}); y+=15 }
+    pdfText(ctx, `Documento ${operation.number} · ${operation.verified ? 'Registrazione verificata' : 'Da ricontrollare: dati salvati non coerenti o non verificati'}`, left,y,{size:9,weight:600,color:operation.verified ? '#236749' : '#9a4c26'})
+    y+=14
+    for(const line of descLines){ pdfText(ctx,line,left,y,{size:10,color:PDF_MUTED}); y+=12 }
+    y+=3
+    pdfRect(ctx,left,y,width,22,PDF_INK)
+    pdfText(ctx,'CONTO',left+8,y+15,{size:9.5,weight:700,color:'#ffffff'})
+    pdfText(ctx,'DARE (€)',left+accountWidth+117,y+15,{size:9.5,weight:700,color:'#ffffff',align:'right'})
+    pdfText(ctx,'AVERE (€)',right-9,y+15,{size:9.5,weight:700,color:'#ffffff',align:'right'})
+    y+=22
+    rowData.forEach(({row,lines},index)=>{
+      const rh=rowHeights[index]
+      if(index%2===0) pdfRect(ctx,left,y,width,rh,'#f4f7fa')
+      lines.forEach((line,j)=>pdfText(ctx,line,left+8,y+13+j*12,{size:10}))
+      if(Number(row.debit)) pdfText(ctx,pdfEuro(row.debit),left+accountWidth+117,y+13,{size:10,align:'right'})
+      if(Number(row.credit)) pdfText(ctx,pdfEuro(row.credit),right-9,y+13,{size:10,align:'right'})
+      y+=rh
+    })
+    if(!rows.length){pdfText(ctx,'Nessuna riga salvata.',left+8,y+13,{size:10,color:PDF_MUTED});y+=20}
+    pdfRect(ctx,left,y,width,22,PDF_LIGHT)
+    pdfText(ctx,'TOTALE',left+8,y+15,{size:10,weight:700})
+    pdfText(ctx,pdfEuro(rows.reduce((s,r)=>s+(Number(r.debit)||0),0)),left+accountWidth+117,y+15,{size:10,weight:700,align:'right'})
+    pdfText(ctx,pdfEuro(rows.reduce((s,r)=>s+(Number(r.credit)||0),0)),right-9,y+15,{size:10,weight:700,align:'right'})
+    y+=39
+  }
+  startPage()
+  groups.forEach(group=>{
+    const first = group.operations[0]
+    if (first && y+47+operationLayout(first).opHeight > h-47) startPage()
+    groupHeading(group)
+    group.operations.forEach(op=>drawOperation(op,group))
+  })
+  pages.forEach(({ctx},i)=>{
+    pdfRule(ctx,left,h-34,right)
+    pdfText(ctx,'Registrazioni effettivamente salvate nel browser · ANNO N',left,h-17,{size:8.5,color:PDF_MUTED})
+    pdfText(ctx,`Pagina ${i+1} di ${pages.length}`,right,h-17,{size:8.5,color:PDF_MUTED,align:'right'})
+  })
+  return pages
+}
+
+function FinalDocuments({ student, groups, onReset }) {
+  const [notice, setNotice] = useState('')
+  const verified = groups.reduce((sum,group)=>sum+group.operations.filter(op=>op.verified).length,0)
+  function download(kind) {
+    try {
+      const pages = kind === 'attestato' ? certificatePages(student,verified) : reportPages(student,groups)
+      downloadLocalPdf(pages, `NovaTech_${kind}_${fileNamePart(student)}.pdf`)
+      setNotice('Download avviato. Controlla che il PDF sia presente nella cartella Download prima di cancellare la sessione.')
+    } catch (error) {
+      console.error('Errore nella generazione del PDF:',error)
+      setNotice('Non è stato possibile generare il PDF. I dati sono ancora salvati: riprova prima di terminare la sessione.')
+    }
+  }
+  return (
+    <section className="entry-card" style={{ marginTop: 24, borderTop: '4px solid #c59a50' }}>
+      <span className="eyebrow">PERCORSO COMPLETATO · 5 / 5</span>
+      <h2>Il tuo dossier finale</h2>
+      <p>Scarica l’attestato e il report delle tue 17 registrazioni contabili, da conservare o consegnare alla docente.</p>
+      {verified !== 17 && <p role="alert" style={{color:'#a34b21'}}>Alcune scritture salvate non coincidono con l’esito di verifica. Il report riporta i dati effettivi e le contrassegna come da ricontrollare.</p>}
+      <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,240px),1fr))',gap:12,marginTop:16}}>
+        <button type="button" className="primary-button" onClick={()=>download('attestato')} style={{margin:0}}>SCARICA ATTESTATO PDF ↓</button>
+        <button type="button" className="primary-button" onClick={()=>download('report')} style={{margin:0}}>SCARICA REPORT PDF ↓</button>
+      </div>
+      {notice && <p role="status" style={{fontSize:13,marginTop:12}}>{notice}</p>}
+      <div style={{marginTop:24,paddingTop:18,borderTop:'1px solid #d6e0e9'}}>
+        <h3 style={{fontSize:17,marginBottom:8}}>Hai finito?</h3>
+        <p style={{fontSize:14}}>Dopo aver salvato i documenti, termina la sessione. Nome, cognome, classe, punteggi e scritture salvati da NOVA TECH verranno eliminati da questo browser. I PDF già scaricati non verranno cancellati.</p>
+        <button type="button" onClick={onReset} style={{padding:'12px 16px',border:'1px solid #a34b21',borderRadius:8,background:'#fff',color:'#9a382b',fontWeight:700,cursor:'pointer'}}>TERMINA SESSIONE E CANCELLA I DATI</button>
+      </div>
+    </section>
   )
 }
 
@@ -1158,6 +1552,18 @@ function App() {
 
   const [mission4Completed, setMission4Completed] = usePersistentState('nova-tech-mission4-completed', false)
   const [mission5Completed, setMission5Completed] = usePersistentState('nova-tech-mission5-completed', false)
+  const [records4, setRecords4] = usePersistentState('nova-tech-mission-4-records', initialAdvancedRecords(4))
+  const [records5, setRecords5] = usePersistentState('nova-tech-mission-5-records', initialAdvancedRecords(5))
+
+  useEffect(() => {
+    function handleSessionRemoved(event) {
+      if (event.storageArea === localStorage && event.key === 'nova-tech-started' && event.newValue === null) {
+        window.location.reload()
+      }
+    }
+    window.addEventListener('storage', handleSessionRemoved)
+    return () => window.removeEventListener('storage', handleSessionRemoved)
+  }, [])
 
   function checkEntry(entries, expected, setFeedback, setSuccess, message) {
     const filled = entries.filter(row =>
@@ -1188,13 +1594,7 @@ function App() {
   function checkEntry15() {
     checkEntry(
       entry15,
-      [
-        { account: 'Denaro in cassa', debit: 25000, credit: 0 },
-        { account: 'Assegni bancari', debit: 45000, credit: 0 },
-        { account: 'Mobili e arredi', debit: 12000, credit: 0 },
-        { account: 'Attrezzature informatiche', debit: 8000, credit: 0 },
-        { account: 'Patrimonio netto', debit: 0, credit: 90000 },
-      ],
+      baseExpected['15'],
       setFeedback15,
       setSuccess15,
       'Ottimo! La registrazione della costituzione di NOVA TECH è corretta.'
@@ -1204,10 +1604,7 @@ function App() {
   function checkEntry16() {
     checkEntry(
       entry16,
-      [
-        { account: 'Banca c/c', debit: 45000, credit: 0 },
-        { account: 'Assegni bancari', debit: 0, credit: 45000 },
-      ],
+      baseExpected['16'],
       setFeedback16,
       setSuccess16,
       'Perfetto! Anche la registrazione del versamento è corretta.'
@@ -1218,10 +1615,7 @@ function App() {
     )
     const valid =
       filled.length === 2 &&
-      [
-        { account: 'Banca c/c', debit: 45000, credit: 0 },
-        { account: 'Assegni bancari', debit: 0, credit: 45000 },
-      ].every(item =>
+      baseExpected['16'].every(item =>
         filled.some(row =>
           row.account === item.account &&
           Number(row.debit || 0) === item.debit &&
@@ -1235,12 +1629,7 @@ function App() {
   function checkEntry20() {
     checkEntry(
       entry20,
-      [
-        { account: 'Merci c/acquisti', debit: 14000, credit: 0 },
-        { account: 'Spese di trasporto', debit: 400, credit: 0 },
-        { account: 'IVA ns/credito', debit: 3168, credit: 0 },
-        { account: 'Debiti v/fornitori', debit: 0, credit: 17568 },
-      ],
+      baseExpected['20'],
       setFeedback20,
       setSuccess20,
       'Ben fatto! Hai registrato correttamente l’acquisto di merci e il trasporto.'
@@ -1250,11 +1639,7 @@ function App() {
   function checkEntry22Invoice() {
     checkEntry(
       entry22Invoice,
-      [
-        { account: 'Materiali di consumo c/acquisti', debit: 600, credit: 0 },
-        { account: 'IVA ns/credito', debit: 132, credit: 0 },
-        { account: 'Debiti v/fornitori', debit: 0, credit: 732 },
-      ],
+      baseExpected['22Invoice'],
       setFeedback22Invoice,
       setSuccess22Invoice,
       'Perfetto! La fattura è stata registrata correttamente. Ora puoi registrare il pagamento.'
@@ -1264,10 +1649,7 @@ function App() {
   function checkEntry22Payment() {
     checkEntry(
       entry22Payment,
-      [
-        { account: 'Debiti v/fornitori', debit: 732, credit: 0 },
-        { account: 'Denaro in cassa', debit: 0, credit: 732 },
-      ],
+      baseExpected['22Payment'],
       setFeedback22Payment,
       setSuccess22Payment,
       'Ottimo! Anche il pagamento in contanti è stato registrato correttamente.'
@@ -1278,10 +1660,7 @@ function App() {
     )
     const valid =
       filled.length === 2 &&
-      [
-        { account: 'Debiti v/fornitori', debit: 732, credit: 0 },
-        { account: 'Denaro in cassa', debit: 0, credit: 732 },
-      ].every(item =>
+      baseExpected['22Payment'].every(item =>
         filled.some(row =>
           row.account === item.account &&
           Number(row.debit || 0) === item.debit &&
@@ -1295,11 +1674,7 @@ function App() {
   function checkEntry24() {
     checkEntry(
       entry24,
-      [
-        { account: 'Debiti v/fornitori', debit: 2440, credit: 0 },
-        { account: 'Resi su acquisti', debit: 0, credit: 2000 },
-        { account: 'IVA ns/credito', debit: 0, credit: 440 },
-      ],
+      baseExpected['24'],
       setFeedback24,
       setSuccess24,
       'Ben fatto! Hai registrato correttamente la nota di credito relativa al reso.'
@@ -1309,11 +1684,7 @@ function App() {
   function checkEntry25() {
     checkEntry(
       entry25,
-      [
-        { account: 'Debiti v/fornitori', debit: 366, credit: 0 },
-        { account: 'Ribassi e abbuoni attivi', debit: 0, credit: 300 },
-        { account: 'IVA ns/credito', debit: 0, credit: 66 },
-      ],
+      baseExpected['25'],
       setFeedback25,
       setSuccess25,
       'Ottimo! Hai rilevato correttamente la riduzione del costo e del debito.'
@@ -1323,10 +1694,7 @@ function App() {
   function checkEntry28() {
     const valid = checkEntry(
       entry28,
-      [
-        { account: 'Debiti v/fornitori', debit: 14762, credit: 0 },
-        { account: 'Banca c/c', debit: 0, credit: 14762 },
-      ],
+      baseExpected['28'],
       setFeedback28,
       setSuccess28,
       'Perfetto! Il debito residuo verso il fornitore è stato saldato correttamente.'
@@ -1449,6 +1817,67 @@ function App() {
     />
   )
 
+  const allCompleted = completedCount === missions.length
+
+  function savedOperation(key, document, entries, success, overrides = {}) {
+    const details = document.props
+    const actual = Array.isArray(entries) ? entries : []
+    return {
+      date: details.date, number: details.number, title: details.title,
+      description: details.description, ...overrides, entries: actual,
+      verified: Boolean(success && advancedEntryIsCorrect(actual, baseExpected[key])),
+    }
+  }
+
+  function advancedReport(id, records) {
+    return advancedMissions[id].operations.map((operation, index) => {
+      const record = records[index]
+      const entries = Array.isArray(record?.entries) ? record.entries : []
+      return { date: operation.date, number: operation.number, title: operation.title,
+        description: operation.description, entries,
+        verified: Boolean(record?.success && advancedEntryIsCorrect(entries, operation.expected)) }
+    })
+  }
+
+  const reportGroups = allCompleted ? [
+    { ...missions[0], operations: [
+      savedOperation('15', document15, entry15, success15),
+      savedOperation('16', document16, entry16, success16),
+    ] },
+    { ...missions[1], operations: [
+      savedOperation('20', document20, entry20, success20),
+      savedOperation('22Invoice', document22, entry22Invoice, success22Invoice, { title: 'Acquisto di materiali di consumo: fattura' }),
+      savedOperation('22Payment', document22, entry22Payment, success22Payment, { title: 'Pagamento dei materiali di consumo', description: 'Pagamento immediato in contanti della fattura già registrata.' }),
+    ] },
+    { ...missions[2], operations: [
+      savedOperation('24', document24, entry24, success24),
+      savedOperation('25', document25, entry25, success25),
+      savedOperation('28', document28, entry28, success28),
+    ] },
+    { ...missions[3], operations: advancedReport(4, records4) },
+    { ...missions[4], operations: advancedReport(5, records5) },
+  ] : []
+
+  function endSession() {
+    if (!allCompleted) return
+    if (!window.confirm('Hai già salvato i PDF che desideri conservare?\n\nConfermando, tutti i dati e i progressi di NOVA TECH verranno cancellati da questo browser. L’operazione è irreversibile. I PDF scaricati non saranno cancellati.')) return
+    try {
+      // Elimina anche le chiavi delle precedenti versioni, senza toccare altri progetti.
+      const keys = []
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i)
+        if (key?.startsWith('nova-tech-')) keys.push(key)
+      }
+      keys.forEach(key => localStorage.removeItem(key))
+      window.location.reload()
+    } catch (error) {
+      console.error('Errore durante la cancellazione:', error)
+      window.alert('Non è stato possibile completare la cancellazione. Contatta la docente prima di lasciare la postazione.')
+    }
+  }
+
+  const finalDocuments = allCompleted ? <FinalDocuments student={student} groups={reportGroups} onReset={endSession} /> : null
+
   return (
     <div className="app">
       <header className="topbar">
@@ -1477,18 +1906,21 @@ function App() {
               <label>Nome</label>
               <input
                 value={student.name}
+                maxLength={80}
                 onChange={e => setStudent({ ...student, name: e.target.value })}
                 placeholder="Il tuo nome"
               />
               <label>Cognome</label>
               <input
                 value={student.surname}
+                maxLength={80}
                 onChange={e => setStudent({ ...student, surname: e.target.value })}
                 placeholder="Il tuo cognome"
               />
               <label>Classe</label>
               <input
                 value={student.className}
+                maxLength={30}
                 onChange={e => setStudent({ ...student, className: e.target.value })}
                 placeholder="Es. 3A SIA"
               />
@@ -1498,6 +1930,9 @@ function App() {
               >
                 ENTRA IN AZIENDA <span>→</span>
               </button>
+              <p style={{fontSize:12,lineHeight:1.55,marginTop:14}}>
+                Nome, cognome, classe e attività sono salvati in questo browser per consentirti di riprendere il lavoro. I dati inseriti non vengono inviati a un server dall’applicazione. Usa il tuo profilo del browser; alla fine scarica i PDF e cancella la sessione.
+              </p>
             </div>
           </div>
 
@@ -1538,10 +1973,13 @@ function App() {
             <div>
               <span>STATO</span>
               <strong className="active">
-                {completedCount > 0 ? 'In attività' : 'In formazione'}
+                {allCompleted ? 'Completato' : completedCount > 0 ? 'In attività' : 'In formazione'}
               </strong>
             </div>
           </section>
+
+          {finalDocuments}
+          {!allCompleted && <p style={{fontSize:13,marginTop:14}}>Puoi riprendere il lavoro in un altro giorno usando lo stesso browser e lo stesso profilo. Chiudere la pagina non cancella i progressi.</p>}
 
           <section className="missions-section">
             <div className="section-heading">
@@ -1926,6 +2364,9 @@ function App() {
         </main>
       ) : (activeMission === 4 && mission3Completed) || (activeMission === 5 && mission4Completed) ? (
         <AdvancedMission key={activeMission} id={activeMission} step={step} setStep={setStep}
+          records={activeMission === 4 ? records4 : records5}
+          setRecords={activeMission === 4 ? setRecords4 : setRecords5}
+          finalDocuments={finalDocuments}
           onExit={() => { setStep(0); setActiveMission(0) }}
           onComplete={() => activeMission === 4 ? setMission4Completed(true) : setMission5Completed(true)} />
       ) : (
