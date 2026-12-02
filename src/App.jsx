@@ -72,22 +72,182 @@ const MAX_SCORE = missions.length * 100
 const HINT_COST = 10
 const percentage = score => (score / MAX_SCORE * 100).toLocaleString('it-IT', { maximumFractionDigits: 1 }) + '%'
 
+// Quadro dei conti TE213FT: 174 conti, con le denominazioni gia adottate in Nova Tech.
 const accountOptions = [
-  'Denaro in cassa',
-  'Assegni',
-  'Mobili e arredi',
-  'Attrezzature informatiche',
-  'Patrimonio netto',
-  'Banca c/c',
-  'Merci',
-  'Materiali di consumo',
-  'Merci c/acquisti',
-  'Spese di trasporto',
-  'IVA ns/credito',
-  'Materiali di consumo c/acquisti',
-  'Debiti v/fornitori',
-  'Resi su acquisti',
-  'Ribassi e abbuoni attivi',
+  "Costi di impianto", // 01.01
+  "Brevetti", // 01.03
+  "Software", // 01.04
+  "Avviamento", // 01.05
+  "Fondo ammortamento costi di impianto", // 01.11
+  "Fondo ammortamento brevetti", // 01.13
+  "Fondo ammortamento software", // 01.14
+  "Fondo ammortamento avviamento", // 01.15
+  "Fornitori immobilizzazioni immateriali c/acconti", // 01.20
+  "Fabbricati", // 02.01
+  "Impianti e macchinari", // 02.02
+  "Attrezzature commerciali", // 02.04
+  "Attrezzature informatiche", // 02.05
+  "Mobili e arredi", // 02.06
+  "Automezzi", // 02.07
+  "Imballaggi durevoli", // 02.08
+  "Fondo ammortamento fabbricati", // 02.11
+  "Fondo ammortamento impianti e macchinari", // 02.12
+  "Fondo ammortamento attrezzature commerciali", // 02.14
+  "Fondo ammortamento attrezzature informatiche", // 02.15
+  "Fondo ammortamento mobili e arredi", // 02.16
+  "Fondo ammortamento automezzi", // 02.17
+  "Fondo ammortamento imballaggi durevoli", // 02.18
+  "Fornitori immobilizzazioni materiali c/acconti", // 02.30
+  "Mutui attivi", // 03.01
+  "Materiali di consumo", // 04.01
+  "Merci", // 04.04
+  "Fornitori c/acconti", // 04.10
+  "Crediti v/clienti", // 05.01
+  "Fatture da emettere", // 05.02
+  "Crediti commerciali diversi", // 05.03
+  "Clienti c/costi anticipati", // 05.05
+  "Cambiali attive", // 05.06
+  "Cambiali allo sconto", // 05.07
+  "Cambiali all’incasso", // 05.08
+  "Crediti da liquidare", // 05.09
+  "Crediti insoluti", // 05.10
+  "Cambiali insolute", // 05.11
+  "Crediti per acconti da clienti", // 05.15
+  "Fondo svalutazione crediti", // 05.20
+  "IVA ns/credito", // 06.01
+  "IVA c/acconto", // 06.02
+  "Crediti per IVA", // 06.03
+  "Crediti v/Istituti previdenziali", // 06.04
+  "Crediti per cauzioni", // 06.05
+  "Crediti diversi", // 06.10
+  "Personale c/acconti", // 06.20
+  "Banche c/c attivi", // 08.01
+  "C/c postali", // 08.02
+  "Assegni", // 08.10
+  "Denaro in cassa", // 08.20
+  "Valori bollati", // 08.21
+  "Ratei attivi", // 09.01
+  "Risconti attivi", // 09.02
+  "Patrimonio netto", // 10.01
+  "Prelevamenti extragestione", // 10.02
+  "Titolare c/ritenute subite", // 10.03
+  "Utile d’esercizio", // 10.04
+  "Perdita d’esercizio", // 10.05
+  "Fondo responsabilità civile", // 11.01
+  "Fondo manutenzioni programmate", // 11.10
+  "Debiti per TFR", // 12.01
+  "Mutui passivi", // 13.01
+  "Banche c/Ri.Ba. sbf", // 13.10
+  "Banche c/anticipi su fatture", // 13.11
+  "Sovvenzioni bancarie", // 13.15
+  "Banche c/c passivi", // 13.20
+  "Banche c/interessi maturati", // 13.21
+  "Debiti v/altri finanziatori", // 13.30
+  "Debiti v/fornitori", // 14.01
+  "Fatture da ricevere", // 14.02
+  "Debiti commerciali diversi", // 14.03
+  "Cambiali passive", // 14.06
+  "Debiti da liquidare", // 14.09
+  "Debiti per acconti a fornitori", // 14.15
+  "Clienti c/acconti", // 14.20
+  "IVA ns/debito", // 15.01
+  "Debiti per ritenute da versare", // 15.02
+  "Debiti per IVA", // 15.03
+  "Debiti fiscali diversi", // 15.04
+  "Debiti v/Istituti previdenziali", // 15.06
+  "Debiti per cauzioni", // 15.07
+  "Personale c/retribuzioni", // 15.20
+  "Personale c/liquidazione", // 15.21
+  "Debiti v/fondi pensione", // 15.22
+  "Cedente c/cessione", // 15.23
+  "Debiti diversi", // 15.30
+  "Ratei passivi", // 16.01
+  "Risconti passivi", // 16.02
+  "Bilancio di apertura", // 18.01
+  "Bilancio di chiusura", // 18.02
+  "IVA c/liquidazione", // 18.10
+  "Istituti previdenziali", // 18.11
+  "Banca c/c", // 18.20
+  "Beni di terzi", // 19.01
+  "Depositanti beni", // 19.02
+  "Impegni per beni in leasing", // 19.11
+  "Creditori c/leasing", // 19.12
+  "Rischi per fideiussioni", // 19.21
+  "Creditori per fideiussioni", // 19.22
+  "Merci c/vendite", // 20.01
+  "Merci c/vendite on line", // 20.02
+  "Servizi on line", // 20.03
+  "Resi su vendite", // 20.10
+  "Ribassi e abbuoni passivi", // 20.11
+  "Premi su vendite", // 20.12
+  "Fitti attivi", // 20.15
+  "Proventi vari", // 20.16
+  "Arrotondamenti attivi", // 20.17
+  "Plusvalenze", // 20.20
+  "Sopravvenienze attive", // 20.21
+  "Insussistenze attive", // 20.22
+  "Rimborsi costi di vendita", // 20.30
+  "Merci c/acquisti", // 30.01
+  "Materiali di consumo c/acquisti", // 30.02
+  "Merci c/apporti", // 30.05
+  "Resi su acquisti", // 30.10
+  "Ribassi e abbuoni attivi", // 30.11
+  "Premi su acquisti", // 30.12
+  "Spese di trasporto", // 31.01
+  "Costi per energia", // 31.02
+  "Pubblicità", // 31.03
+  "Consulenze", // 31.04
+  "Costi telefonici", // 31.05
+  "Costi di vigilanza", // 31.06
+  "Costi postali", // 31.07
+  "Assicurazioni", // 31.08
+  "Costi per i locali", // 31.09
+  "Manutenzioni e riparazioni", // 31.10
+  "Costi di etichettatura", // 31.11
+  "Provvigioni passive", // 31.13
+  "Costi di incasso", // 31.14
+  "Commissioni bancarie", // 31.15
+  "Costi di tenuta c/c", // 31.16
+  "Fitti passivi", // 32.01
+  "Canoni di leasing", // 32.02
+  "Salari e stipendi", // 33.01
+  "Oneri sociali", // 33.02
+  "TFR", // 33.03
+  "Ammortamento costi di impianto", // 34.01
+  "Ammortamento brevetti", // 34.03
+  "Ammortamento software", // 34.04
+  "Ammortamento avviamento", // 34.05
+  "Ammortamento fabbricati", // 35.01
+  "Ammortamento impianti e macchinari", // 35.02
+  "Ammortamento attrezzature commerciali", // 35.04
+  "Ammortamento attrezzature informatiche", // 35.05
+  "Ammortamento mobili e arredi", // 35.06
+  "Ammortamento automezzi", // 35.07
+  "Ammortamento imballaggi durevoli", // 35.08
+  "Svalutazione crediti", // 36.20
+  "Merci c/esistenze iniziali", // 37.01
+  "Materiali di consumo c/esistenze iniziali", // 37.02
+  "Merci c/rimanenze finali", // 37.10
+  "Materiali di consumo c/rimanenze finali", // 37.11
+  "Accantonamento per responsabilità civile", // 38.01
+  "Accantonamento per manutenzioni programmate", // 38.10
+  "Arrotondamenti passivi", // 39.01
+  "Oneri fiscali diversi", // 39.02
+  "Perdite su crediti", // 39.05
+  "Accantonamento per imposte indirette", // 39.06
+  "Minusvalenze", // 39.10
+  "Sopravvenienze passive", // 39.11
+  "Insussistenze passive", // 39.12
+  "Interessi attivi da clienti", // 40.01
+  "Interessi attivi bancari", // 40.02
+  "Interessi attivi postali", // 40.03
+  "Proventi finanziari diversi", // 40.20
+  "Interessi passivi a fornitori", // 41.01
+  "Interessi passivi bancari", // 41.02
+  "Sconti passivi bancari", // 41.03
+  "Interessi passivi su mutui", // 41.04
+  "Oneri finanziari diversi", // 41.20
+  "Conto di risultato economico", // 90.01
 ]
 
 const makeRows = number =>
